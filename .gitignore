@@ -1,0 +1,22 @@
+# Environment variables (API keys, passwords)
+.env
+
+# Node.js dependencies
+node_modules/
+
+# Python cache
+__pycache__/
+
+# Log files
+*.log
+
+# Build folders
+dist/
+build/
+
+# Local database files
+*.sqlite
+
+# OS-generated files
+.DS_Store
+Thumbs.db
