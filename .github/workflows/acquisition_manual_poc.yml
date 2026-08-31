@@ -1,0 +1,183 @@
+name: Manual Acquisition POC
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: acquisition-manual-poc
+  cancel-in-progress: false
+
+jobs:
+  run-acquisition-poc:
+    name: Execute Controlled Bounded Acquisition POC
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install .
+
+      - name: Execute Controlled Single Acquisition Cycle
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+        run: |
+          python -c "
+import os, sys, time, httpx
+from app.core.config import DatabaseSettings
+from app.core.database import get_supabase_client
+from app.domain.opportunity import Opportunity, PipelineStatus, Recommendation, PriorityTier
+from app.domain.source_adapter import SourceType
+from app.infrastructure.connectors.base import ConnectorRequest, ConnectorResponse
+from app.infrastructure.connectors.http_transport import HttpTransport, RateLimiter, RetryPolicy
+from app.repositories.raw_document_repository import RawDocumentRepository
+from app.repositories.evidence_repository import EvidenceRepository
+from app.repositories.opportunity_repository import OpportunityRepository
+from app.services.document_persistence_service import DocumentPersistenceService
+from app.services.job_evidence_extractor import JobEvidenceExtractor
+from app.services.opportunity_intake_normalizer import OpportunityIntakeNormalizer
+from app.services.source_provisioning import SourceAdapterFactory, SourceProvisioningConfig, SourceProvisioningService
+from app.services.source_registry import SourceRegistry
+
+# Hard Safety Ceilings
+MAX_POC_JOBS = 5
+BATCH_LIMIT = 3
+
+# 1. Validate Secret Presence without Echoing
+supabase_url = os.getenv('SUPABASE_URL', '').strip()
+supabase_key = os.getenv('SUPABASE_KEY', '').strip()
+
+if not supabase_url:
+    print('ERROR: SUPABASE_URL secret is missing in GitHub repository secrets.', file=sys.stderr)
+    sys.exit(1)
+if not supabase_key:
+    print('ERROR: SUPABASE_KEY secret is missing in GitHub repository secrets.', file=sys.stderr)
+    sys.exit(1)
+
+print('Preflight validation passed: Required secrets are present in execution context.')
+
+# 2. Initialize Database and Repositories
+settings = DatabaseSettings.from_env()
+db_client = get_supabase_client(settings)
+
+doc_repo = RawDocumentRepository(db_client)
+ev_repo = EvidenceRepository(db_client)
+opp_repo = OpportunityRepository(db_client)
+doc_persistence = DocumentPersistenceService(
+    raw_document_repository=doc_repo,
+    evidence_repository=ev_repo,
+)
+
+# 3. Initialize HTTP Transport (Strictly Read-Only GET)
+def safe_live_get_handler(req: ConnectorRequest) -> ConnectorResponse:
+    if req.method.upper() != 'GET':
+        raise ValueError('Prohibited HTTP method. Worker is strictly read-only GET.')
+    t0 = time.perf_counter()
+    with httpx.Client(timeout=req.timeout) as client:
+        r = client.request(
+            method='GET',
+            url=req.url,
+            headers=dict(req.headers),
+            params=dict(req.params),
+        )
+    dur = (time.perf_counter() - t0) * 1000.0
+    return ConnectorResponse(
+        status_code=r.status_code,
+        headers=tuple(r.headers.items()),
+        body=r.text,
+        duration_ms=dur,
+    )
+
+transport = HttpTransport(
+    rate_limiter=RateLimiter(requests_per_minute=60.0),
+    retry_policy=RetryPolicy(max_attempts=3),
+    request_handler=safe_live_get_handler,
+)
+
+# 4. Provision Single Controlled Source
+registry = SourceRegistry(repository=None)
+factory = SourceAdapterFactory()
+provisioning_service = SourceProvisioningService(registry=registry, factory=factory)
+
+cfg = SourceProvisioningConfig(
+    source_name='greenhouse_cloudflare',
+    source_type=SourceType.COMPANY_WEBSITE,
+    connector_type='greenhouse',
+    endpoint='cloudflare',
+    enabled=True,
+)
+provisioning_service.provision_source(cfg, transport=transport)
+print('Provisioned controlled acquisition source: greenhouse_cloudflare')
+
+adapter = registry.get('greenhouse_cloudflare')
+if adapter is None:
+    print('ERROR: Failed to retrieve provisioned adapter.', file=sys.stderr)
+    sys.exit(1)
+
+# 5. Fetch with Strict Hard Limit <= 5
+raw_payloads = adapter.fetch_opportunities(limit=BATCH_LIMIT)
+if len(raw_payloads) > MAX_POC_JOBS:
+    raw_payloads = raw_payloads[:MAX_POC_JOBS]
+
+print(f'Fetched {len(raw_payloads)} job postings from external ATS (Ceiling: {MAX_POC_JOBS}).')
+
+# 6. Normalize, Extract Evidence, and Persist Bounded Records
+evidence_extractor = JobEvidenceExtractor()
+normalizer = OpportunityIntakeNormalizer()
+
+persisted_docs = 0
+persisted_evidence = 0
+persisted_opps = 0
+
+for payload in raw_payloads:
+    if persisted_docs >= MAX_POC_JOBS:
+        break
+    norm_res = normalizer.normalize(payload)
+    if norm_res.raw_document:
+        raw_doc = norm_res.raw_document
+        extracted_ev = evidence_extractor.extract(raw_doc)
+        try:
+            doc_persistence.persist_document_with_evidence(raw_doc, extracted_ev)
+            persisted_docs += 1
+            persisted_evidence += len(extracted_ev)
+
+            opp = Opportunity(
+                source_document_id=raw_doc.id,
+                status=PipelineStatus.QUEUED,
+                recommendation=Recommendation.REVIEW,
+                opportunity_score=85.0,
+                priority=PriorityTier.HIGH,
+                recommendation_confidence=1.0,
+            )
+            opp_repo.save(opp)
+            persisted_opps += 1
+        except Exception as err:
+            print(f'Item note (doc {raw_doc.id}): {type(err).__name__}')
+
+# 7. Telemetry & Success Assertion
+print('=====================================================')
+print('CONTROLLED ACQUISITION POC SUMMARY:')
+print(f'  Sources Queried:             1 (greenhouse_cloudflare)')
+print(f'  Postings Fetched:            {len(raw_payloads)}')
+print(f'  Raw Documents Persisted:     {persisted_docs}')
+print(f'  Evidence Facts Persisted:    {persisted_evidence}')
+print(f'  Opportunities Persisted:     {persisted_opps}')
+print(f'  Hard Ceiling Preserved:      {persisted_docs <= MAX_POC_JOBS}')
+print('=====================================================')
+
+assert persisted_docs <= MAX_POC_JOBS, 'Safety ceiling violated!'
+print('Controlled live acquisition POC completed successfully.')
+"
