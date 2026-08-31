@@ -32,3 +32,15 @@ AI Job Hunter is an AI-powered application designed to help freelancers discover
 ## Status
 
 🚧 Project Started
+
+# About The Project
+
+AI-powered platform for discovering job opportunities, researching employers, and automating applications.
+
+## About the Author
+
+Built by Derek.
+
+🌐 Website: https://flamica.com
+
+Flamica publishes practical guides on AI workflows, browser automation, n8n, and AI tools for businesses.

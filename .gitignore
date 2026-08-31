@@ -19,4 +19,15 @@ build/
 
 # OS-generated files
 .DS_Store
-Thumbs.db
+Thumbs.db   
+# Virtual environments
+.venv/
+venv/
+
+# Python bytecode and caches
+*.pyc
+.pytest_cache/
+
+# Packaging metadata
+*.egg-info/
+.eggs/

@@ -1,0 +1,480 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="AI Job Hunter - Operator Review Dashboard">
+  <title>AI Job Hunter — Operator Review</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <!-- Global App Header -->
+  <header class="app-header" id="appHeader">
+    <div class="header-left">
+      <div class="brand-logo">
+        <span class="logo-icon">⚡</span>
+        <div class="brand-text">
+          <span class="brand-name">AI Job Hunter</span>
+          <span class="app-subtitle">Operator Review Console</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="header-center">
+      <div class="queue-summary-badge" id="queueSummaryBadge">
+        <span class="summary-label">Today's Queue:</span>
+        <span class="summary-count" id="summaryQueueCount">0</span>
+        <span class="summary-divider">•</span>
+        <span class="summary-status" id="summaryStatusLabel">Ready</span>
+      </div>
+    </div>
+
+    <div class="header-right">
+      <div class="health-indicator" id="healthIndicator" title="Backend API Health Status">
+        <span class="status-dot"></span>
+        <span class="status-text" id="healthStatusText">Checking API...</span>
+      </div>
+      <button class="btn btn-secondary btn-icon" id="btnRefreshQueue" title="Refresh Queue">
+        <span class="icon">🔄</span> Refresh
+      </button>
+    </div>
+  </header>
+
+  <!-- Main Dashboard Layout -->
+  <main class="dashboard-main" id="dashboardMain">
+    
+    <!-- Left Column: Opportunity Queue -->
+    <section class="queue-sidebar" id="queueSidebar" aria-label="Opportunities Queue">
+      <div class="sidebar-header">
+        <div class="search-box">
+          <span class="search-icon">🔍</span>
+          <input type="text" id="searchInput" placeholder="Search titles, companies..." aria-label="Search opportunities">
+          <button class="btn-clear" id="btnClearSearch" aria-label="Clear search" style="display: none;">✕</button>
+        </div>
+
+        <div class="filter-controls">
+          <div class="filter-group">
+            <label for="filterState">State</label>
+            <select id="filterState" aria-label="Filter by pipeline state">
+              <option value="all">All States</option>
+              <option value="queued" selected>Queued</option>
+              <option value="reviewed">Reviewed / Approved</option>
+              <option value="rejected">Rejected</option>
+              <option value="applied">Applied</option>
+            </select>
+          </div>
+
+          <div class="filter-group">
+            <label for="filterPriority">Priority</label>
+            <select id="filterPriority" aria-label="Filter by priority tier">
+              <option value="all">All Priorities</option>
+              <option value="high">High</option>
+              <option value="medium">Medium</option>
+              <option value="low">Low</option>
+              <option value="disqualified">Disqualified</option>
+            </select>
+          </div>
+
+          <div class="filter-group">
+            <label for="filterRecommendation">Recommendation</label>
+            <select id="filterRecommendation" aria-label="Filter by system recommendation">
+              <option value="all">All</option>
+              <option value="apply">Apply</option>
+              <option value="review">Review</option>
+              <option value="skip">Skip</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <!-- Queue Card List Container -->
+      <div class="queue-list-container" id="queueListContainer" role="list">
+        <!-- Loading State -->
+        <div class="loading-state" id="queueLoadingState">
+          <div class="spinner"></div>
+          <p>Loading opportunities...</p>
+        </div>
+
+        <!-- Empty State -->
+        <div class="empty-state" id="queueEmptyState" style="display: none;">
+          <div class="empty-icon">📭</div>
+          <h3>No opportunities match filters</h3>
+          <p>Try clearing your search query or selecting a different status filter.</p>
+        </div>
+
+        <!-- Cards dynamically injected here -->
+        <div class="queue-cards" id="queueCards"></div>
+      </div>
+    </section>
+
+    <!-- Right Column: Opportunity Detail View -->
+    <section class="detail-panel" id="detailPanel" aria-label="Opportunity Detail">
+      <!-- Detail Empty State (When no opportunity selected) -->
+      <div class="detail-empty-state" id="detailEmptyState">
+        <div class="empty-hero-icon">📋</div>
+        <h2>Select an opportunity to review</h2>
+        <p>Choose an item from the daily queue on the left to inspect evidence, scores, role classification, and record review decisions.</p>
+      </div>
+
+      <!-- Detail Loading State -->
+      <div class="detail-loading-state" id="detailLoadingState" style="display: none;">
+        <div class="spinner"></div>
+        <p>Loading opportunity details...</p>
+      </div>
+
+      <!-- Detail Active Content Container -->
+      <div class="detail-content" id="detailContent" style="display: none;">
+        <!-- Detail Header -->
+        <div class="detail-header">
+          <div class="detail-title-group">
+            <div class="meta-tags-top">
+              <span class="badge badge-source" id="detailSourceBadge">ATS</span>
+              <span class="badge badge-status" id="detailStatusBadge">QUEUED</span>
+              <span class="evaluated-date" id="detailEvaluatedDate">Evaluated: --</span>
+            </div>
+            <h1 class="opportunity-title" id="detailTitle">Director of SEO & Organic Growth</h1>
+            <div class="company-location">
+              <span class="company-name" id="detailCompany">Company</span>
+              <span class="meta-divider">•</span>
+              <span class="job-id-tag" id="detailIdTag">ID: --</span>
+            </div>
+          </div>
+
+          <!-- Top Action Bar -->
+          <div class="detail-actions">
+            <a href="#" target="_blank" rel="noopener noreferrer" class="btn btn-outline" id="btnOpenSourceUrl">
+              <span>View Source</span> <span class="external-icon">↗</span>
+            </a>
+            <button class="btn btn-hold" id="btnActionHold" title="Defer decision to a future review cycle">
+              <span>⏸ Hold</span>
+            </button>
+            <button class="btn btn-reject" id="btnActionReject" title="Reject opportunity">
+              <span>✕ Reject</span>
+            </button>
+            <button class="btn btn-approve" id="btnActionApprove" title="Approve opportunity for application workflow">
+              <span>✓ Approve</span>
+            </button>
+            <button class="btn btn-draft-submit" id="btnActionDraftSubmit" title="Draft tailored package and record application submission" style="display: none;">
+              <span>🚀 Draft & Submit</span>
+            </button>
+
+            <!-- Post-Application Action Buttons (Phase 3D) -->
+            <button class="btn btn-post-response" id="btnActionResponse" title="Record recruiter response received" style="display: none;">
+              <span>📩 Response</span>
+            </button>
+            <button class="btn btn-post-interview" id="btnActionInterview" title="Record interview round or invitation" style="display: none;">
+              <span>🗓 Interview</span>
+            </button>
+            <button class="btn btn-post-offer" id="btnActionOffer" title="Record formal job offer" style="display: none;">
+              <span>🎉 Offer</span>
+            </button>
+            <button class="btn btn-post-won" id="btnActionWon" title="Record offer acceptance and hire" style="display: none;">
+              <span>🏆 Won / Hired</span>
+            </button>
+            <button class="btn btn-post-reject" id="btnActionPostReject" title="Record rejection" style="display: none;">
+              <span>✕ Rejection</span>
+            </button>
+            <button class="btn btn-post-withdraw" id="btnActionWithdraw" title="Withdraw application" style="display: none;">
+              <span>⏹ Withdraw</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- KPI Metrics Strip -->
+        <div class="kpi-strip">
+          <div class="kpi-card score-kpi">
+            <span class="kpi-label">Opportunity Score</span>
+            <div class="score-display">
+              <span class="score-value" id="detailScoreValue">0.0</span>
+              <span class="score-max">/ 100</span>
+            </div>
+            <div class="score-bar">
+              <div class="score-fill" id="detailScoreFill" style="width: 0%;"></div>
+            </div>
+          </div>
+
+          <div class="kpi-card">
+            <span class="kpi-label">Priority Tier</span>
+            <span class="badge badge-priority badge-lg" id="detailPriorityBadge">HIGH</span>
+            <span class="kpi-helper">Authoritative Phase 1 Priority</span>
+          </div>
+
+          <div class="kpi-card">
+            <span class="kpi-label">System Recommendation</span>
+            <span class="badge badge-rec badge-lg" id="detailRecommendationBadge">APPLY</span>
+            <span class="kpi-helper">Confidence: <strong id="detailConfidenceValue">1.0</strong></span>
+          </div>
+
+          <div class="kpi-card">
+            <span class="kpi-label">Eligibility Gate</span>
+            <span class="badge badge-eligibility" id="detailEligibilityBadge">ELIGIBLE</span>
+            <span class="kpi-helper" id="detailEligibilityHelper">Passed capability rules</span>
+          </div>
+        </div>
+
+        <!-- Navigation Tabs -->
+        <nav class="detail-tabs" aria-label="Opportunity Details Tabs">
+          <button class="tab-btn active" data-tab="overview" id="tabBtnOverview">Overview & Document</button>
+          <button class="tab-btn" data-tab="evidence" id="tabBtnEvidence">Extracted Evidence</button>
+          <button class="tab-btn" data-tab="adaptive" id="tabBtnAdaptive">Adaptive Intelligence</button>
+          <button class="tab-btn" data-tab="history" id="tabBtnHistory">Audit History</button>
+        </nav>
+
+        <!-- Tab Contents -->
+        <div class="tab-panes">
+          
+          <!-- Tab 1: Overview & Document -->
+          <div class="tab-pane active" id="paneOverview">
+            <div class="section-card">
+              <h3 class="section-title">Job Document & Requirements</h3>
+              <div class="document-metadata">
+                <span class="doc-meta-item">Document ID: <code id="docIdDisplay">--</code></span>
+                <span class="doc-meta-item">Collected: <span id="docCollectedDate">--</span></span>
+              </div>
+              <div class="raw-content-box">
+                <pre class="raw-content-text" id="docRawContent">Loading raw document...</pre>
+              </div>
+            </div>
+          </div>
+
+          <!-- Tab 2: Extracted Evidence -->
+          <div class="tab-pane" id="paneEvidence">
+            <div class="section-card">
+              <h3 class="section-title">Supporting Capabilities & Evidence</h3>
+              <p class="section-desc">Extracted signals matching the operator's personalized marketing, SEO, and automation capability profile.</p>
+              <div class="evidence-list" id="evidenceList">
+                <p class="text-muted">Loading evidence...</p>
+              </div>
+            </div>
+          </div>
+
+          <!-- Tab 3: Adaptive Intelligence -->
+          <div class="tab-pane" id="paneAdaptive">
+            <div class="section-card">
+              <h3 class="section-title">Adaptive Intelligence Signals</h3>
+              <p class="section-desc">Empirical historical outcome adjustments applied to ranking without modifying base Phase 1 capability rules.</p>
+              
+              <div class="adaptive-summary-card" id="adaptiveSummaryCard">
+                <div class="adaptive-scores-row">
+                  <div>
+                    <span class="adaptive-label">Base Score:</span>
+                    <span class="adaptive-val" id="adaptiveBaseScore">--</span>
+                  </div>
+                  <div>
+                    <span class="adaptive-label">Historical Adjustment:</span>
+                    <span class="adaptive-val" id="adaptiveAdjScore">--</span>
+                  </div>
+                  <div>
+                    <span class="adaptive-label">Adaptive Score:</span>
+                    <span class="adaptive-val highlight" id="adaptiveFinalScore">--</span>
+                  </div>
+                  <div>
+                    <span class="adaptive-label">Reliability:</span>
+                    <span class="badge" id="adaptiveReliabilityBadge">--</span>
+                  </div>
+                </div>
+                <p class="adaptive-explanation" id="adaptiveExplanation">--</p>
+              </div>
+
+              <h4 class="sub-section-title">Applied Conversion Signals</h4>
+              <div class="signals-list" id="appliedSignalsList">
+                <p class="text-muted">No signals applied.</p>
+              </div>
+            </div>
+          </div>
+
+          <!-- Tab 4: Audit History -->
+          <div class="tab-pane" id="paneHistory">
+            <div class="section-card">
+              <h3 class="section-title">Lifecycle & Event Audit Trail</h3>
+              <p class="section-desc">Immutable append-only record of all system and operator state transitions.</p>
+              
+              <div class="outcome-status-banner" id="outcomeStatusBanner">
+                <span class="banner-label">Current Outcome Status:</span>
+                <span class="badge" id="outcomeStatusBadge">SELECTED</span>
+              </div>
+
+              <div class="timeline" id="eventTimeline">
+                <p class="text-muted">Loading audit events...</p>
+              </div>
+            </div>
+          </div>
+
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Decision Confirmation Dialog -->
+  <dialog class="modal-dialog" id="decisionDialog" aria-labelledby="dialogTitle">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h3 class="modal-title" id="dialogTitle">Confirm Operator Decision</h3>
+        <button class="btn-close" id="btnDialogClose" aria-label="Close dialog">✕</button>
+      </div>
+      
+      <div class="modal-body">
+        <div class="decision-prompt">
+          <p>You are about to record the following review action for:</p>
+          <h4 class="target-job-title" id="dialogJobTitle">--</h4>
+          <div class="dialog-action-preview">
+            <span class="action-tag" id="dialogActionTag">APPROVE</span>
+            <span class="arrow">➔</span>
+            <span class="target-state" id="dialogTargetState">REVIEWED / ACCEPTED</span>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="dialogReason">Decision Reason (Optional):</label>
+          <input type="text" id="dialogReason" placeholder="e.g. Strong alignment with SEO architecture experience" class="form-input">
+        </div>
+
+        <div class="form-group">
+          <label for="dialogNotes">Operator Notes (Optional):</label>
+          <textarea id="dialogNotes" rows="3" placeholder="Additional notes or instructions for application drafting..." class="form-textarea"></textarea>
+        </div>
+
+        <div class="form-group">
+          <label for="dialogReviewer">Reviewer Name / ID:</label>
+          <input type="text" id="dialogReviewer" value="Operator" class="form-input">
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button class="btn btn-secondary" id="btnDialogCancel">Cancel</button>
+        <button class="btn btn-primary" id="btnDialogConfirm">Confirm Decision</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Application Drafting & Submission Dialog -->
+  <dialog class="modal-dialog" id="submissionDialog" aria-labelledby="subDialogTitle">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h3 class="modal-title" id="subDialogTitle">Application Drafting & Submission Dispatch</h3>
+        <button class="btn-close" id="btnSubDialogClose" aria-label="Close submission dialog">✕</button>
+      </div>
+      
+      <div class="modal-body">
+        <div class="decision-prompt">
+          <p>Review tailored application parameters and record submission for:</p>
+          <h4 class="target-job-title" id="subDialogJobTitle">--</h4>
+          <div class="dialog-action-preview">
+            <span class="action-tag approve">APPROVED</span>
+            <span class="arrow">➔</span>
+            <span class="target-state highlight">SUBMIT APPLICATION (APPLIED)</span>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="subChannelSelect">Submission Channel:</label>
+          <select id="subChannelSelect" class="form-input">
+            <option value="company_portal">Company Career Portal</option>
+            <option value="greenhouse">Greenhouse ATS</option>
+            <option value="lever">Lever ATS</option>
+            <option value="ashby">Ashby ATS</option>
+            <option value="email">Email Dispatch</option>
+            <option value="manual">Manual Application</option>
+          </select>
+        </div>
+
+        <div class="form-group">
+          <label for="subConfirmationRef">External Confirmation Reference (Optional):</label>
+          <input type="text" id="subConfirmationRef" placeholder="e.g. GH-109841 or Submission Confirmation #" class="form-input">
+        </div>
+
+        <div class="form-group">
+          <label for="subCustomNotes">Tailored Notes & Application Focus (Optional):</label>
+          <textarea id="subCustomNotes" rows="4" placeholder="Tailored cover letter talking points, verified skill alignment highlights..." class="form-textarea"></textarea>
+        </div>
+
+        <div class="form-group">
+          <label for="subApplicant">Applicant Name / ID:</label>
+          <input type="text" id="subApplicant" value="Operator" class="form-input">
+        </div>
+
+        <div class="submission-warning-box">
+          <span class="warning-icon">⚠️</span>
+          <p>This action records the opportunity as <strong>APPLIED</strong> in the official tracking system and logs an immutable OutcomeEvent. Confirm only after dispatching the application package.</p>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button class="btn btn-secondary" id="btnSubDialogCancel">Cancel</button>
+        <button class="btn btn-primary btn-submit-dispatch" id="btnSubDialogConfirm">Confirm & Submit Application</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Post-Application Lifecycle Event Dialog (Phase 3D) -->
+  <dialog class="modal-dialog" id="postAppDialog" aria-labelledby="postAppDialogTitle">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h3 class="modal-title" id="postAppDialogTitle">Record Post-Application Lifecycle Event</h3>
+        <button class="btn-close" id="btnPostAppClose" aria-label="Close dialog">✕</button>
+      </div>
+      
+      <div class="modal-body">
+        <div class="decision-prompt">
+          <p>Record the following post-application event for:</p>
+          <h4 class="target-job-title" id="postAppJobTitle">--</h4>
+          <div class="dialog-action-preview">
+            <span class="action-tag" id="postAppActionTag">INTERVIEW</span>
+            <span class="arrow">➔</span>
+            <span class="target-state highlight" id="postAppTargetState">INTERVIEW STAGE</span>
+          </div>
+        </div>
+
+        <div class="form-group" id="groupContactName">
+          <label for="postAppContactName">Recruiter / Contact / Interviewer Name (Optional):</label>
+          <input type="text" id="postAppContactName" placeholder="e.g. Jane Doe, Lead Recruiter" class="form-input">
+        </div>
+
+        <div class="form-group" id="groupInterviewStage" style="display: none;">
+          <label for="postAppInterviewStage">Interview Stage / Round:</label>
+          <select id="postAppInterviewStage" class="form-input">
+            <option value="Initial Recruiter Screen">Initial Recruiter Screen</option>
+            <option value="Hiring Manager Interview">Hiring Manager Interview</option>
+            <option value="Technical Assessment / Presentation">Technical Assessment / Presentation</option>
+            <option value="Executive / Final Round">Executive / Final Round</option>
+            <option value="Team Fit / Peer Interview">Team Fit / Peer Interview</option>
+          </select>
+        </div>
+
+        <div class="form-group" id="groupCompensation" style="display: none;">
+          <label for="postAppCompensation">Offered / Earned Compensation ($ USD):</label>
+          <input type="number" id="postAppCompensation" placeholder="e.g. 145000" class="form-input" min="0" step="1000">
+        </div>
+
+        <div class="form-group">
+          <label for="postAppReason">Summary / Reason (Optional):</label>
+          <input type="text" id="postAppReason" placeholder="e.g. Recruiter reached out; scheduling initial phone screen" class="form-input">
+        </div>
+
+        <div class="form-group">
+          <label for="postAppNotes">Operator Notes (Optional):</label>
+          <textarea id="postAppNotes" rows="3" placeholder="Discussion points, feedback, salary specifics, next steps..." class="form-textarea"></textarea>
+        </div>
+
+        <div class="form-group">
+          <label for="postAppReviewer">Reviewer / Operator ID:</label>
+          <input type="text" id="postAppReviewer" value="Operator" class="form-input">
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button class="btn btn-secondary" id="btnPostAppCancel">Cancel</button>
+        <button class="btn btn-primary" id="btnPostAppConfirm">Confirm & Record Event</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Toast Notification Container -->
+  <div class="toast-container" id="toastContainer" aria-live="polite"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
