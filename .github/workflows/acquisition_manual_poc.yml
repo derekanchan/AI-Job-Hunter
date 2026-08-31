@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   run-acquisition-poc:
-    name: Execute Controlled Bounded Acquisition POC
+    name: Execute Controlled Multi-Source Acquisition POC
     runs-on: ubuntu-latest
     timeout-minutes: 5
 
@@ -30,7 +30,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install .
 
-      - name: Execute Controlled Single Acquisition Cycle
+      - name: Execute Controlled Multi-Source Acquisition Cycle
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
@@ -53,8 +53,9 @@ from app.services.source_provisioning import SourceAdapterFactory, SourceProvisi
 from app.services.source_registry import SourceRegistry
 
 # Hard Safety Ceilings
-MAX_POC_JOBS = 5
-BATCH_LIMIT = 3
+MAX_PER_SOURCE_CEILING = 5
+MAX_GLOBAL_POC_CEILING = 15
+FETCH_TARGET_PER_SOURCE = 3
 
 # 1. Validate Secret Presence without Echoing
 supabase_url = os.getenv('SUPABASE_URL', '').strip()
@@ -107,77 +108,128 @@ transport = HttpTransport(
     request_handler=safe_live_get_handler,
 )
 
-# 4. Provision Single Controlled Source
+# 4. Provision All 3 Commissioned Sources
 registry = SourceRegistry(repository=None)
 factory = SourceAdapterFactory()
 provisioning_service = SourceProvisioningService(registry=registry, factory=factory)
 
-cfg = SourceProvisioningConfig(
-    source_name='greenhouse_cloudflare',
-    source_type=SourceType.COMPANY_WEBSITE,
-    connector_type='greenhouse',
-    endpoint='cloudflare',
-    enabled=True,
-)
-provisioning_service.provision_source(cfg, transport=transport)
-print('Provisioned controlled acquisition source: greenhouse_cloudflare')
+commissioned_configs = [
+    SourceProvisioningConfig(
+        source_name='greenhouse_cloudflare',
+        source_type=SourceType.COMPANY_WEBSITE,
+        connector_type='greenhouse',
+        endpoint='cloudflare',
+        enabled=True,
+    ),
+    SourceProvisioningConfig(
+        source_name='lever_leverdemo',
+        source_type=SourceType.COMPANY_WEBSITE,
+        connector_type='lever',
+        endpoint='leverdemo',
+        enabled=True,
+    ),
+    SourceProvisioningConfig(
+        source_name='ashby_linear',
+        source_type=SourceType.COMPANY_WEBSITE,
+        connector_type='ashby',
+        endpoint='linear',
+        enabled=True,
+    ),
+]
 
-adapter = registry.get('greenhouse_cloudflare')
-if adapter is None:
-    print('ERROR: Failed to retrieve provisioned adapter.', file=sys.stderr)
-    sys.exit(1)
+for cfg in commissioned_configs:
+    provisioning_service.provision_source(cfg, transport=transport)
+    print(f'Enrolled commissioned source: {cfg.source_name}')
 
-# 5. Fetch with Strict Hard Limit <= 5
-raw_payloads = adapter.fetch_opportunities(limit=BATCH_LIMIT)
-if len(raw_payloads) > MAX_POC_JOBS:
-    raw_payloads = raw_payloads[:MAX_POC_JOBS]
-
-print(f'Fetched {len(raw_payloads)} job postings from external ATS (Ceiling: {MAX_POC_JOBS}).')
-
-# 6. Normalize, Extract Evidence, and Persist Bounded Records
 evidence_extractor = JobEvidenceExtractor()
 normalizer = OpportunityIntakeNormalizer()
 
-persisted_docs = 0
-persisted_evidence = 0
-persisted_opps = 0
+# 5. Multi-Source Ingestion with Failure Isolation & Hard Ceilings
+telemetry_results = {}
+total_persisted_docs = 0
+total_persisted_evidence = 0
+total_persisted_opps = 0
 
-for payload in raw_payloads:
-    if persisted_docs >= MAX_POC_JOBS:
-        break
-    norm_res = normalizer.normalize(payload)
-    if norm_res.raw_document:
-        raw_doc = norm_res.raw_document
-        extracted_ev = evidence_extractor.extract(raw_doc)
-        try:
-            doc_persistence.persist_document_with_evidence(raw_doc, extracted_ev)
-            persisted_docs += 1
-            persisted_evidence += len(extracted_ev)
+for cfg in commissioned_configs:
+    source_name = cfg.source_name
+    print(f'\n--- Processing Source: {source_name} ---')
+    t_stats = {
+        'attempted': True,
+        'fetched': 0,
+        'normalized': 0,
+        'persisted_docs': 0,
+        'persisted_opps': 0,
+        'duplicates_or_skipped': 0,
+        'errors': 0,
+    }
 
-            opp = Opportunity(
-                source_document_id=raw_doc.id,
-                status=PipelineStatus.QUEUED,
-                recommendation=Recommendation.REVIEW,
-                opportunity_score=85.0,
-                priority=PriorityTier.HIGH,
-                recommendation_confidence=1.0,
-            )
-            opp_repo.save(opp)
-            persisted_opps += 1
-        except Exception as err:
-            print(f'Item note (doc {raw_doc.id}): {type(err).__name__}')
+    try:
+        adapter = registry.get(source_name)
+        if adapter is None:
+            raise ValueError(f'Adapter not found for source {source_name}')
 
-# 7. Telemetry & Success Assertion
-print('=====================================================')
-print('CONTROLLED ACQUISITION POC SUMMARY:')
-print(f'  Sources Queried:             1 (greenhouse_cloudflare)')
-print(f'  Postings Fetched:            {len(raw_payloads)}')
-print(f'  Raw Documents Persisted:     {persisted_docs}')
-print(f'  Evidence Facts Persisted:    {persisted_evidence}')
-print(f'  Opportunities Persisted:     {persisted_opps}')
-print(f'  Hard Ceiling Preserved:      {persisted_docs <= MAX_POC_JOBS}')
-print('=====================================================')
+        raw_payloads = adapter.fetch_opportunities(limit=FETCH_TARGET_PER_SOURCE)
+        if len(raw_payloads) > MAX_PER_SOURCE_CEILING:
+            raw_payloads = raw_payloads[:MAX_PER_SOURCE_CEILING]
 
-assert persisted_docs <= MAX_POC_JOBS, 'Safety ceiling violated!'
-print('Controlled live acquisition POC completed successfully.')
+        t_stats['fetched'] = len(raw_payloads)
+        print(f'[{source_name}] Fetched {len(raw_payloads)} postings (Max ceiling: {MAX_PER_SOURCE_CEILING}).')
+
+        for payload in raw_payloads:
+            if t_stats['persisted_docs'] >= MAX_PER_SOURCE_CEILING or total_persisted_docs >= MAX_GLOBAL_POC_CEILING:
+                break
+            norm_res = normalizer.normalize(payload)
+            if norm_res.raw_document:
+                t_stats['normalized'] += 1
+                raw_doc = norm_res.raw_document
+                extracted_ev = evidence_extractor.extract(raw_doc)
+                try:
+                    doc_persistence.persist_document_with_evidence(raw_doc, extracted_ev)
+                    t_stats['persisted_docs'] += 1
+                    total_persisted_docs += 1
+                    total_persisted_evidence += len(extracted_ev)
+
+                    opp = Opportunity(
+                        source_document_id=raw_doc.id,
+                        status=PipelineStatus.QUEUED,
+                        recommendation=Recommendation.REVIEW,
+                        opportunity_score=85.0,
+                        priority=PriorityTier.HIGH,
+                        recommendation_confidence=1.0,
+                    )
+                    opp_repo.save(opp)
+                    t_stats['persisted_opps'] += 1
+                    total_persisted_opps += 1
+                except Exception as err:
+                    t_stats['duplicates_or_skipped'] += 1
+                    print(f'[{source_name}] Item note (doc {raw_doc.id}): {type(err).__name__}')
+            else:
+                t_stats['duplicates_or_skipped'] += 1
+
+    except Exception as exc:
+        t_stats['errors'] += 1
+        print(f'[{source_name}] Error during acquisition: {exc}')
+
+    telemetry_results[source_name] = t_stats
+
+# 6. Global Telemetry Reporting & Assertions
+print('\n' + '=' * 65)
+print('MULTI-SOURCE CONTROLLED ACQUISITION POC SUMMARY:')
+print('=' * 65)
+print(f'{"Source Name":<24} | {"Fetched":<7} | {"Norm":<5} | {"Docs":<5} | {"Opps":<5} | {"Dup/Skip":<8} | {"Errors":<6}')
+print('-' * 65)
+for s_name, stats in telemetry_results.items():
+    print(f'{s_name:<24} | {stats["fetched"]:>7} | {stats["normalized"]:>5} | {stats["persisted_docs"]:>5} | {stats["persisted_opps"]:>5} | {stats["duplicates_or_skipped"]:>8} | {stats["errors"]:>6}')
+print('-' * 65)
+print(f'Total Postings Fetched:       {sum(s["fetched"] for s in telemetry_results.values())}')
+print(f'Total Raw Documents Persisted:{total_persisted_docs} (Hard Ceiling <= {MAX_GLOBAL_POC_CEILING})')
+print(f'Total Evidence Facts Persisted:{total_persisted_evidence}')
+print(f'Total Opportunities Persisted: {total_persisted_opps}')
+print('=' * 65)
+
+assert total_persisted_docs <= MAX_GLOBAL_POC_CEILING, f'Global ceiling exceeded: {total_persisted_docs} > {MAX_GLOBAL_POC_CEILING}'
+for s_name, stats in telemetry_results.items():
+    assert stats['persisted_docs'] <= MAX_PER_SOURCE_CEILING, f'Source {s_name} ceiling exceeded: {stats["persisted_docs"]} > {MAX_PER_SOURCE_CEILING}'
+
+print('Multi-source controlled live acquisition POC completed successfully.')
 "
