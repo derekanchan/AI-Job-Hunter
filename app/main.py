@@ -96,9 +96,15 @@ def get_adaptive_prioritizer() -> AdaptiveOpportunityPrioritizer:
     return adaptive_prioritizer
 
 
-def get_application_submission_service() -> ApplicationSubmissionService:
+def get_application_submission_service(
+    opp_repo: OpportunityRepository = Depends(get_opportunity_repository),
+    outcome_repo: OpportunityOutcomeRepository = Depends(get_opportunity_outcome_repository),
+) -> ApplicationSubmissionService:
     """Dependency provider for ApplicationSubmissionService."""
-    return ApplicationSubmissionService()
+    return ApplicationSubmissionService(
+        opportunity_repository=opp_repo,
+        outcome_repository=outcome_repo,
+    )
 
 
 class ApplicationSubmissionApiRequest(BaseModel):

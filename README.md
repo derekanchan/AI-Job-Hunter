@@ -78,10 +78,34 @@ UNIQUE (source, source_url);
 
 ---
 
-## 4. Development & Testing
+---
+
+## 4. Phase 5A: LLM-Assisted Resume Tailoring & Application Dispatch
+
+### Overview
+Phase 5A introduces evidence-grounded resume tailoring and cover letter drafting linking candidate capability profiles with verified job evidence facts:
+
+```
+Top-25 Queue ??> Operator Review (Accept) ??> Tailor with AI ??> Human Review / Edit ??> Confirm & Submit ??> Outcome Audit
+```
+
+### Core Invariants & Safety Contracts
+1. **Capability Bound**: Generated candidate claims must strictly belong to verified candidate capabilities (`PRIMARY_CAPABILITIES`, `SECONDARY_CAPABILITIES`, `TECHNICAL_SUPPORT_CAPABILITIES`).
+2. **Evidence Bound**: All requirement alignments cite extracted job `Evidence` facts directly from source postings.
+3. **Anti-Fabrication Guard**: Rejects hallucinated credentials, unsupported metrics, or non-existent tools.
+4. **Deterministic Fallback**: Guaranteed rule-based template generation under AI provider timeouts or malformed outputs.
+5. **Human-in-the-Loop**: Tailoring produces editable draft notes; application submission requires an explicit operator click. Zero automatic submissions.
+
+### Key Tailoring API Endpoints
+- `POST /opportunities/{id}/tailor`: Synthesizes evidence-grounded resume bullets, 4-part cover letter, confidence score, and provenance citations. Pure read/synthesis operation with zero database mutations.
+- `POST /opportunities/{id}/submissions`: Records explicit operator-approved application submission (`REVIEWED -> APPLIED`) and logs immutable `OutcomeEvent`.
+
+---
+
+## 5. Development & Testing
 
 ### Running Tests
-The test suite consists of 516 passing regression tests across domain models, scoring engines, persistence layers, and connectors:
+The test suite consists of 532 passing regression tests across domain models, scoring engines, persistence layers, and connectors:
 ```bash
 pytest app/tests
 ```
@@ -94,7 +118,7 @@ python scripts/deduplicate_raw_documents.py --dry-run
 
 ---
 
-## 5. Technology Stack
+## 6. Technology Stack
 
 - **Backend**: Python 3.13, FastAPI, Uvicorn, Pydantic v2
 - **Database**: Supabase PostgreSQL, PostgREST
