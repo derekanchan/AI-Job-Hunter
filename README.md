@@ -39,7 +39,8 @@ To launch the interactive dashboard and review interface:
 # Start FastAPI web server on port 8000
 uvicorn app.main:app --port 8000
 ```
-- **Web UI**: Open `http://localhost:8000` in your browser.
+- **Web UI**: Open `http://localhost:8000` in your browser to view the **Live Rolling Top-25 Queue** with dynamic `#1..#25` rank badges, priority scoring, and capacity tracking.
+- **Live Queue API**: `GET /api/v1/queue` returns the current deterministic top-25 opportunities list.
 - **API Documentation**: Open `http://localhost:8000/docs` (Swagger UI).
 - **Environment**: Interactive development and operator control from Windows Terminal.
 
@@ -80,7 +81,7 @@ UNIQUE (source, source_url);
 ## 4. Development & Testing
 
 ### Running Tests
-The test suite consists of 512 passing regression tests across domain models, scoring engines, persistence layers, and connectors:
+The test suite consists of 516 passing regression tests across domain models, scoring engines, persistence layers, and connectors:
 ```bash
 pytest app/tests
 ```

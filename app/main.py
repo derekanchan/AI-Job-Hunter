@@ -892,6 +892,13 @@ def _to_outcome_event_response(event: OutcomeEvent) -> OutcomeEventResponse:
 
 
 # --- Stage 14E.16 Controlled Queue Dry-Run Endpoint ---
+class RollingQueueListResponse(BaseModel):
+    queue: list[OpportunityResponse]
+    total_count: int
+    capacity: int = 25
+    evaluated_at: datetime
+
+
 class ControlledQueueDryRunResponse(BaseModel):
     execution_mode: str
     production_acquisition: str
@@ -904,6 +911,76 @@ class ControlledQueueDryRunResponse(BaseModel):
     displaced_count: int
     ceiling_violations: int
     result: str
+
+
+@app.get(
+    "/api/v1/queue",
+    response_model=RollingQueueListResponse,
+    tags=["Controlled Queue"],
+)
+def get_live_rolling_queue(
+    opp_repo: OpportunityRepository = Depends(get_opportunity_repository),
+    opp_service: OpportunityPersistenceService = Depends(get_opportunity_persistence_service),
+):
+    """
+    Retrieve the current live deterministic Rolling Top-25 Opportunity Queue.
+    Enforces deterministic priority ranking, minimum score thresholds, and max capacity of 25.
+    """
+    from app.services.rolling_queue_coordinator import RollingQueueCoordinator
+    coordinator = RollingQueueCoordinator(opportunity_repository=opp_repo)
+    summary = coordinator.reconcile_and_update_queue(dry_run=True)
+
+    items: list[OpportunityResponse] = []
+    for opp in summary.selected_opportunities:
+        try:
+            detail = opp_service.get_opportunity(opp.id)
+            if detail is not None:
+                resp = _to_opportunity_response(detail)
+                resp.queue_position = opp.queue_position
+                items.append(resp)
+            else:
+                items.append(
+                    OpportunityResponse(
+                        id=opp.id,
+                        source_document_id=opp.source_document_id,
+                        status=opp.status.value,
+                        recommendation=opp.recommendation.value,
+                        opportunity_score=opp.opportunity_score,
+                        priority=opp.priority.value,
+                        recommendation_confidence=opp.recommendation_confidence,
+                        evaluated_at=opp.evaluated_at,
+                        selected_at=opp.selected_at,
+                        queue_position=opp.queue_position,
+                        created_at=opp.created_at,
+                        updated_at=opp.updated_at,
+                        supporting_evidence_ids=list(getattr(opp, "supporting_evidence_ids", [])),
+                    )
+                )
+        except Exception:
+            items.append(
+                OpportunityResponse(
+                    id=opp.id,
+                    source_document_id=opp.source_document_id,
+                    status=opp.status.value,
+                    recommendation=opp.recommendation.value,
+                    opportunity_score=opp.opportunity_score,
+                    priority=opp.priority.value,
+                    recommendation_confidence=opp.recommendation_confidence,
+                    evaluated_at=opp.evaluated_at,
+                    selected_at=opp.selected_at,
+                    queue_position=opp.queue_position,
+                    created_at=opp.created_at,
+                    updated_at=opp.updated_at,
+                    supporting_evidence_ids=list(getattr(opp, "supporting_evidence_ids", [])),
+                )
+            )
+
+    return RollingQueueListResponse(
+        queue=items,
+        total_count=len(items),
+        capacity=25,
+        evaluated_at=summary.evaluated_at,
+    )
 
 
 @app.post(

@@ -156,6 +156,12 @@
       }
     },
 
+    async getLiveQueue() {
+      const res = await fetch('/api/v1/queue');
+      if (!res.ok) throw new Error(`Failed to load rolling top-25 queue (HTTP ${res.status})`);
+      return await res.json();
+    },
+
     async getTodayOpportunities(stateFilter = null) {
       let url = '/opportunities/today';
       if (stateFilter && stateFilter !== 'all') {
@@ -273,8 +279,9 @@
     el.summaryStatusLabel.textContent = 'Refreshing...';
 
     try {
-      const data = await API.getTodayOpportunities(state.filters.state);
-      state.opportunities = data.opportunities || [];
+      const data = await API.getLiveQueue();
+      state.opportunities = data.queue || [];
+      state.queueCapacity = data.capacity || 25;
       applyFilters();
       el.summaryStatusLabel.textContent = 'Active';
     } catch (err) {
@@ -312,7 +319,7 @@
     });
 
     renderQueueCards();
-    el.summaryQueueCount.textContent = state.filteredOpportunities.length;
+    el.summaryQueueCount.textContent = `${state.filteredOpportunities.length} / ${state.queueCapacity || 25}`;
   }
 
   function renderQueueCards() {
@@ -334,6 +341,14 @@
       // Top Row
       const cardTop = document.createElement('div');
       cardTop.className = 'card-top';
+
+      if (opp.queue_position !== undefined && opp.queue_position !== null) {
+        const rankBadge = document.createElement('div');
+        rankBadge.className = 'card-rank-badge';
+        rankBadge.textContent = `#${opp.queue_position}`;
+        rankBadge.title = `Top-25 Queue Position: #${opp.queue_position}`;
+        cardTop.appendChild(rankBadge);
+      }
 
       const titleGroup = document.createElement('div');
       const titleEl = document.createElement('div');
