@@ -7,6 +7,7 @@ from uuid import UUID
 from app.domain.evidence import Evidence
 from app.domain.raw_document import RawDocument
 from app.repositories.evidence_repository import EvidenceRepository
+from app.repositories.exceptions import DuplicateDocumentError
 from app.repositories.raw_document_repository import RawDocumentRepository
 
 
@@ -16,6 +17,7 @@ class PersistedDocument:
 
     document: RawDocument
     evidence: list[Evidence]
+    is_duplicate: bool = False
 
 
 class DocumentPersistenceService:
@@ -60,7 +62,15 @@ class DocumentPersistenceService:
                 )
 
         # 1. Persist the parent RawDocument
-        persisted_document = self._raw_document_repo.save(document)
+        try:
+            persisted_document = self._raw_document_repo.save(document)
+        except DuplicateDocumentError:
+            # Graceful duplicate skip: avoid inserting orphaned Evidence
+            return PersistedDocument(
+                document=document,
+                evidence=[],
+                is_duplicate=True,
+            )
 
         # 2. Persist dependent Evidence records
         evidence_list = list(evidence)
@@ -72,6 +82,7 @@ class DocumentPersistenceService:
         return PersistedDocument(
             document=persisted_document,
             evidence=persisted_evidence,
+            is_duplicate=False,
         )
 
     def get_document_with_evidence(

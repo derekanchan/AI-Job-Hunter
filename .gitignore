@@ -31,3 +31,6 @@ venv/
 # Packaging metadata
 *.egg-info/
 .eggs/
+
+# Local operational database backups and manifests
+artifacts/

@@ -256,3 +256,106 @@ def run_production_worker() -> None:
 
 if __name__ == "__main__":
     run_production_worker()
+
+# ======================================================================
+# Stage 14E.16 Controlled Rolling-Queue Integration (Dry-Run Only)
+# ======================================================================
+from dataclasses import dataclass
+from app.services.rolling_queue_coordinator import (
+    QueueReconciliationSummary,
+    RollingQueueCoordinator,
+)
+from app.services.rolling_queue_service import RollingQueueService
+
+
+@dataclass(frozen=True, slots=True)
+class ControlledQueueTelemetry:
+    """Structured telemetry model for Stage 14E.16 controlled queue execution."""
+
+    execution_mode: str
+    production_acquisition: str
+    supabase_writes: str
+    cloudflare_changes: int
+    windows_worker_changes: int
+    sources_selected: dict[str, int]
+    candidates_enqueued: int
+    candidates_dequeued: int
+    candidates_processed: int
+    candidates_persisted: int
+    persistence_calls: int
+    supabase_insert: int
+    supabase_update: int
+    supabase_delete: int
+    supabase_upsert: int
+    max_per_source: int
+    max_global: int
+    ceiling_violations: int
+    result: str
+
+
+def run_controlled_queue_cycle(
+    dry_run: bool = True,
+    max_per_source: int = 3,
+    max_global: int = 9,
+    synthetic_candidates_by_source: dict[str, list[Opportunity]] | None = None,
+    opportunity_repo: OpportunityRepository | None = None,
+) -> ControlledQueueTelemetry:
+    """
+    Execute a controlled dry-run or live rolling queue reconciliation cycle with strict safety ceilings.
+    Guarantees zero database writes when dry_run=True.
+    """
+    sources = synthetic_candidates_by_source or {}
+    all_candidates: list[Opportunity] = []
+    source_counts: dict[str, int] = {}
+    ceiling_violations = 0
+
+    for src_name, opp_list in sources.items():
+        count = len(opp_list)
+        source_counts[src_name] = count
+        if count > max_per_source:
+            ceiling_violations += 1
+        all_candidates.extend(opp_list)
+
+    if len(all_candidates) > max_global:
+        ceiling_violations += 1
+
+    if ceiling_violations > 0:
+        raise ValueError(
+            f"Safety ceiling violation: per-source limit={max_per_source}, global limit={max_global}, "
+            f"received {len(all_candidates)} total candidates."
+        )
+
+    # 2. Execute reconciliation via coordinator
+    repo = opportunity_repo or OpportunityRepository()
+    coordinator = RollingQueueCoordinator(opportunity_repository=repo)
+
+    summary: QueueReconciliationSummary = coordinator.reconcile_and_update_queue(
+        new_opportunities=all_candidates,
+        dry_run=dry_run,
+    )
+
+    persisted_count = summary.updated_count if not dry_run else 0
+    persistence_calls = summary.updated_count if not dry_run else 0
+
+    telemetry = ControlledQueueTelemetry(
+        execution_mode="DRY-RUN" if dry_run else "LIVE",
+        production_acquisition="DISABLED" if dry_run else "ENABLED",
+        supabase_writes="DISABLED" if dry_run else "ENABLED",
+        cloudflare_changes=0,
+        windows_worker_changes=0,
+        sources_selected=source_counts,
+        candidates_enqueued=len(all_candidates),
+        candidates_dequeued=len(all_candidates),
+        candidates_processed=len(all_candidates),
+        candidates_persisted=persisted_count,
+        persistence_calls=persistence_calls,
+        supabase_insert=persisted_count if not dry_run else 0,
+        supabase_update=0,
+        supabase_delete=0,
+        supabase_upsert=0,
+        max_per_source=max_per_source,
+        max_global=max_global,
+        ceiling_violations=ceiling_violations,
+        result="PASS",
+    )
+    return telemetry

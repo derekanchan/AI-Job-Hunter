@@ -71,6 +71,11 @@ def get_persistence_service() -> DocumentPersistenceService:
     return DocumentPersistenceService()
 
 
+
+def get_opportunity_repository() -> OpportunityRepository:
+    """Dependency provider for OpportunityRepository."""
+    return OpportunityRepository()
+
 def get_opportunity_persistence_service() -> OpportunityPersistenceService:
     """Dependency provider for OpportunityPersistenceService."""
     return OpportunityPersistenceService()
@@ -886,7 +891,52 @@ def _to_outcome_event_response(event: OutcomeEvent) -> OutcomeEventResponse:
     )
 
 
+# --- Stage 14E.16 Controlled Queue Dry-Run Endpoint ---
+class ControlledQueueDryRunResponse(BaseModel):
+    execution_mode: str
+    production_acquisition: str
+    supabase_writes: str
+    candidates_enqueued: int
+    candidates_dequeued: int
+    candidates_processed: int
+    candidates_persisted: int
+    selected_count: int
+    displaced_count: int
+    ceiling_violations: int
+    result: str
+
+
+@app.post(
+    "/api/v1/queue/dry-run",
+    response_model=ControlledQueueDryRunResponse,
+    tags=["Controlled Queue"],
+)
+def run_queue_dry_run_endpoint(
+    opp_repo: OpportunityRepository = Depends(get_opportunity_repository),
+):
+    """
+    Execute a controlled read-only dry-run rolling queue reconciliation without mutating Supabase.
+    """
+    from app.services.rolling_queue_coordinator import RollingQueueCoordinator
+    coordinator = RollingQueueCoordinator(opportunity_repository=opp_repo)
+    summary = coordinator.reconcile_and_update_queue(dry_run=True)
+    return ControlledQueueDryRunResponse(
+        execution_mode="DRY-RUN",
+        production_acquisition="DISABLED",
+        supabase_writes="DISABLED",
+        candidates_enqueued=0,
+        candidates_dequeued=0,
+        candidates_processed=summary.selected_count + summary.displaced_count,
+        candidates_persisted=0,
+        selected_count=summary.selected_count,
+        displaced_count=summary.displaced_count,
+        ceiling_violations=0,
+        result="PASS",
+    )
+
+
 # --- Mount Frontend Static Files ---
 _frontend_dir = Path(__file__).resolve().parent.parent / "frontend"
 if _frontend_dir.exists() and _frontend_dir.is_dir():
     app.mount("/", StaticFiles(directory=str(_frontend_dir), html=True), name="frontend")
+

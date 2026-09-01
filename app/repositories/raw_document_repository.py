@@ -8,7 +8,7 @@ from supabase import Client
 
 from app.core.database import get_supabase_client
 from app.domain.raw_document import DocumentType, RawDocument, SourceType
-from app.repositories.exceptions import RepositoryError
+from app.repositories.exceptions import DuplicateDocumentError, RepositoryError
 
 
 class RawDocumentRepository:
@@ -41,6 +41,12 @@ class RawDocumentRepository:
         except RepositoryError:
             raise
         except Exception as exc:
+            code = getattr(exc, "code", None)
+            if code == "23505" or (isinstance(exc, dict) and exc.get("code") == "23505"):
+                raise DuplicateDocumentError(
+                    f"RawDocument duplicate detected for source='{document.source.value}' "
+                    f"and URL='{document.source_url}'."
+                ) from exc
             raise RepositoryError(f"Database error while saving RawDocument: {exc}") from exc
 
     def get_by_id(self, document_id: UUID | str) -> RawDocument | None:
