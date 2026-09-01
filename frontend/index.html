@@ -387,8 +387,14 @@
         </div>
 
         <div class="form-group">
-          <label for="subCustomNotes">Tailored Notes & Application Focus (Optional):</label>
-          <textarea id="subCustomNotes" rows="4" placeholder="Tailored cover letter talking points, verified skill alignment highlights..." class="form-textarea"></textarea>
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+            <label for="subCustomNotes" style="margin-bottom: 0;">Tailored Notes & Application Focus:</label>
+            <button type="button" class="btn btn-secondary btn-sm" id="btnTailorAI" style="font-size: 0.82rem; padding: 4px 10px; cursor: pointer;">? Tailor with AI</button>
+          </div>
+          <div id="tailorLoading" style="display: none; font-size: 0.8rem; color: #3b82f6; margin-bottom: 4px;">
+            <span>? Synthesizing evidence-grounded bullets & cover letter...</span>
+          </div>
+          <textarea id="subCustomNotes" rows="8" placeholder="Tailored cover letter talking points, verified skill alignment highlights..." class="form-textarea"></textarea>
         </div>
 
         <div class="form-group">

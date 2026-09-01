@@ -341,6 +341,31 @@ def _to_job_extraction_response(persisted: PersistedDocument) -> JobExtractionRe
     )
 
 
+class TailoredBulletResponse(BaseModel):
+    text: str
+    capability_name: str
+    evidence_category: str
+    evidence_value: str
+    rationale: str
+
+
+class TailoredCoverLetterResponse(BaseModel):
+    salutation: str
+    opening_pitch: str
+    core_alignment: str
+    closing_call_to_action: str
+    full_text: str
+
+
+class TailoredApplicationArtifactResponse(BaseModel):
+    opportunity_id: UUID
+    job_title: str
+    company_name: str
+    tailored_bullets: list[TailoredBulletResponse]
+    cover_letter: TailoredCoverLetterResponse
+    confidence_score: float
+    provenance_citations: list[str]
+
 # --- Historical Outcome DTOs ---
 
 class RecordOutcomeEventRequest(BaseModel):
@@ -888,6 +913,85 @@ def _to_outcome_event_response(event: OutcomeEvent) -> OutcomeEventResponse:
         occurred_at=event.occurred_at,
         reason=event.reason,
         metadata=dict(event.metadata),
+    )
+
+
+@app.post(
+    "/opportunities/{opportunity_id}/tailor",
+    response_model=TailoredApplicationArtifactResponse,
+    tags=["Tailoring"],
+)
+def tailor_opportunity_application(
+    opportunity_id: UUID,
+    opp_service: OpportunityPersistenceService = Depends(get_opportunity_persistence_service),
+    persistence_service: DocumentPersistenceService = Depends(get_persistence_service),
+):
+    """
+    Generate an evidence-grounded, candidate-verified resume tailoring draft and cover letter.
+    Pure read/synthesis operation with zero database mutations.
+    """
+    from app.services.resume_tailoring_service import ResumeTailoringService
+
+    try:
+        opp_detail = opp_service.get_opportunity_by_id(opportunity_id)
+    except RepositoryError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to retrieve opportunity for tailoring: {exc}",
+        ) from exc
+
+    if opp_detail is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Opportunity '{opportunity_id}' not found.",
+        )
+
+    evidence_items = []
+    job_desc = ""
+    try:
+        doc_persisted = persistence_service.get_document_with_evidence(opp_detail.opportunity.source_document_id)
+        if doc_persisted is not None:
+            evidence_items = list(doc_persisted.evidence)
+            job_desc = doc_persisted.document.raw_content
+    except Exception:
+        evidence_items = []
+
+    service = ResumeTailoringService()
+    artifact = service.tailor_application(
+        opportunity=opp_detail.opportunity,
+        evidence=evidence_items,
+        job_title=opp_detail.job_title,
+        company_name=opp_detail.company,
+        job_description=job_desc,
+    )
+
+    bullets = [
+        TailoredBulletResponse(
+            text=b.text,
+            capability_name=b.capability_name,
+            evidence_category=b.evidence_category.value,
+            evidence_value=b.evidence_value,
+            rationale=b.rationale,
+        )
+        for b in artifact.tailored_bullets
+    ]
+
+    cover_letter = TailoredCoverLetterResponse(
+        salutation=artifact.cover_letter.salutation,
+        opening_pitch=artifact.cover_letter.opening_pitch,
+        core_alignment=artifact.cover_letter.core_alignment,
+        closing_call_to_action=artifact.cover_letter.closing_call_to_action,
+        full_text=artifact.cover_letter.format_full_text(),
+    )
+
+    return TailoredApplicationArtifactResponse(
+        opportunity_id=artifact.opportunity_id,
+        job_title=artifact.job_title,
+        company_name=artifact.company_name,
+        tailored_bullets=bullets,
+        cover_letter=cover_letter,
+        confidence_score=artifact.confidence_score,
+        provenance_citations=list(artifact.provenance_citations),
     )
 
 

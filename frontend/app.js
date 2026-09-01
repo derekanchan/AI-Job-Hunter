@@ -121,6 +121,8 @@
     btnSubDialogConfirm: document.getElementById('btnSubDialogConfirm'),
     btnSubDialogCancel: document.getElementById('btnSubDialogCancel'),
     btnSubDialogClose: document.getElementById('btnSubDialogClose'),
+    btnTailorAI: document.getElementById('btnTailorAI'),
+    tailorLoading: document.getElementById('tailorLoading'),
 
     // Post-Application Modal Dialog (Phase 3D)
     postAppDialog: document.getElementById('postAppDialog'),
@@ -213,6 +215,22 @@
       return await res.json();
     },
 
+    async tailorOpportunity(opportunityId) {
+      const res = await fetch(`/opportunities/${encodeURIComponent(opportunityId)}/tailor`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' }
+      });
+      if (!res.ok) {
+        let errMsg = `Tailoring failed (HTTP ${res.status})`;
+        try {
+          const errJson = await res.json();
+          if (errJson && errJson.detail) errMsg = errJson.detail;
+        } catch (_) {}
+        throw new Error(errMsg);
+      }
+      return await res.json();
+    },
+
     async submitApplication(opportunityId, payload) {
       const res = await fetch(`/opportunities/${encodeURIComponent(opportunityId)}/submissions`, {
         method: 'POST',
@@ -235,13 +253,13 @@
   function showToast(message, type = 'info') {
     const toast = document.createElement('div');
     toast.className = `toast ${type}`;
-    
+
     const icon = document.createElement('span');
     icon.textContent = type === 'success' ? '✓' : (type === 'error' ? '✕' : 'ℹ');
-    
+
     const text = document.createElement('span');
     text.textContent = message;
-    
+
     toast.appendChild(icon);
     toast.appendChild(text);
     el.toastContainer.appendChild(toast);
@@ -495,7 +513,7 @@
 
     // Dynamic Action Button Visibility based on authoritative lifecycle status
     const currentStatus = (state.selectedHistory?.outcome?.current_status || opp.pipeline_status || '').toLowerCase();
-    
+
     // Reset all buttons
     el.btnActionApprove.style.display = 'none';
     el.btnActionReject.style.display = 'none';
@@ -617,7 +635,7 @@
     const adj = Number(adaptive.historical_adjustment || 0);
     el.adaptiveAdjScore.textContent = `${adj >= 0 ? '+' : ''}${adj.toFixed(1)}`;
     el.adaptiveFinalScore.textContent = Number(adaptive.adaptive_score || 0).toFixed(1);
-    
+
     el.adaptiveReliabilityBadge.className = 'badge';
     el.adaptiveReliabilityBadge.textContent = (adaptive.reliability || 'ESTIMATED').toUpperCase();
     el.adaptiveExplanation.textContent = adaptive.explanation || 'Score computed with empirical conversion signals.';
@@ -883,7 +901,7 @@
 
     const opp = state.selectedOpportunity;
     state.pendingPostApp = { actionType, eventType, targetState };
-    
+
     el.postAppJobTitle.textContent = `${opp.job_title || 'Position'} @ ${opp.company_name || 'Company'}`;
     el.postAppActionTag.className = `action-tag ${eventType}`;
     el.postAppActionTag.textContent = actionType;
@@ -1044,6 +1062,51 @@
     el.btnDialogClose.addEventListener('click', closeDecisionModal);
 
     // Submission Dialog Buttons
+    if (el.btnTailorAI) {
+      el.btnTailorAI.addEventListener('click', async () => {
+        if (!state.selectedOpportunity) return;
+        const oppId = state.selectedOpportunity.id;
+
+        try {
+          if (el.tailorLoading) el.tailorLoading.style.display = 'block';
+          el.btnTailorAI.disabled = true;
+
+          const artifact = await API.tailorOpportunity(oppId);
+
+          let formatted = `=== TAILORED RESUME BULLETS ===
+`;
+          (artifact.tailored_bullets || []).forEach(b => {
+            formatted += `? [${b.capability_name}] ${b.text}
+  (Matches: ${b.evidence_value})
+`;
+          });
+
+          if (artifact.cover_letter && artifact.cover_letter.full_text) {
+            formatted += `
+=== TAILORED COVER LETTER ===
+${artifact.cover_letter.full_text}
+`;
+          }
+
+          if (artifact.provenance_citations && artifact.provenance_citations.length > 0) {
+            formatted += `
+=== CITATIONS & PROVENANCE ===
+` + artifact.provenance_citations.map(c => `? ${c}`).join('
+') + '
+';
+          }
+
+          el.subCustomNotes.value = formatted.trim();
+          showToast('? Tailored application draft generated with AI!', 'success');
+        } catch (err) {
+          showToast(err.message, 'error');
+        } finally {
+          if (el.tailorLoading) el.tailorLoading.style.display = 'none';
+          el.btnTailorAI.disabled = false;
+        }
+      });
+    }
+
     el.btnSubDialogConfirm.addEventListener('click', executeSubmission);
     el.btnSubDialogCancel.addEventListener('click', closeSubmissionModal);
     el.btnSubDialogClose.addEventListener('click', closeSubmissionModal);
