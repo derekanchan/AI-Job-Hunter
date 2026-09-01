@@ -102,10 +102,32 @@ Top-25 Queue ??> Operator Review (Accept) ??> Tailor with AI ??> Human Review / 
 
 ---
 
-## 5. Development & Testing
+---
+
+## 5. Phase 5B: Pipeline Conversion Analytics & Visual Funnel Telemetry
+
+### Overview
+Phase 5B adds empirical conversion analytics, score band effectiveness tracking, and visual funnel telemetry across the entire job hunting lifecycle:
+
+```
+Ingested (31) ??> Scored & Ranked ??> Reviewed ??> Applied ??> Response ??> Interview ??> Offer ??> Won
+```
+
+### Core Invariants & Safety Contracts
+1. **Descriptive & Empirical**: Operates strictly on historical outcome milestones (`opportunity_outcomes`, `opportunity_outcome_events`) without speculative forecasting or ML guessing.
+2. **Zero Database Mutation**: Pure `SELECT`-only aggregation (`GET /api/v1/analytics/overview`) with 0 writes to Supabase.
+3. **Empty-State Resilient**: Safely handles 0-telemetry cold start with truthful null/zero rates without division-by-zero errors.
+4. **Lightweight Visualization**: Accessible HTML/CSS/SVG charts and conversion bars with zero heavy frontend framework dependencies.
+
+### Key Analytics API Endpoints
+- `GET /api/v1/analytics/overview`: Aggregated conversion funnel rates, score band breakdown, source performance, and empirical signals.
+
+---
+
+## 6. Development & Testing
 
 ### Running Tests
-The test suite consists of 532 passing regression tests across domain models, scoring engines, persistence layers, and connectors:
+The test suite consists of 537 passing regression tests across domain models, scoring engines, persistence layers, and connectors:
 ```bash
 pytest app/tests
 ```
@@ -118,7 +140,7 @@ python scripts/deduplicate_raw_documents.py --dry-run
 
 ---
 
-## 6. Technology Stack
+## 7. Technology Stack
 
 - **Backend**: Python 3.13, FastAPI, Uvicorn, Pydantic v2
 - **Database**: Supabase PostgreSQL, PostgREST

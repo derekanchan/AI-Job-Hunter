@@ -198,6 +198,12 @@
       return await res.json();
     },
 
+    async getAnalyticsOverview() {
+      const res = await fetch('/api/v1/analytics/overview');
+      if (!res.ok) throw new Error(`Failed to load analytics (HTTP ${res.status})`);
+      return await res.json();
+    },
+
     async recordOutcomeEvent(opportunityId, payload) {
       const res = await fetch(`/opportunities/${encodeURIComponent(opportunityId)}/outcomes/events`, {
         method: 'POST',

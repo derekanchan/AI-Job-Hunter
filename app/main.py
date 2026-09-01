@@ -1122,6 +1122,201 @@ def run_queue_dry_run_endpoint(
     )
 
 
+# --- Phase 5B Pipeline Conversion Analytics DTOs ---
+
+class DimensionPerformanceDto(BaseModel):
+    dimension_name: str
+    dimension_value: str
+    total_opportunities: int
+    applications: int
+    responses: int
+    interviews: int
+    offers: int
+    wins: int
+    rejections: int
+    no_responses: int
+    response_rate: float | None = None
+    interview_rate: float | None = None
+    offer_rate: float | None = None
+    win_rate: float | None = None
+
+
+class ScoreBandPerformanceDto(BaseModel):
+    band_name: str
+    min_score: float
+    max_score: float
+    total_opportunities: int
+    applications: int
+    responses: int
+    interviews: int
+    offers: int
+    wins: int
+    response_rate: float | None = None
+    interview_rate: float | None = None
+    win_rate: float | None = None
+
+
+class ConversionFunnelDto(BaseModel):
+    total_opportunities: int
+    opportunities_reviewed: int
+    applications_submitted: int
+    responses_received: int
+    interviews_held: int
+    offers_received: int
+    wins_secured: int
+    rejections_received: int
+    no_responses_recorded: int
+    review_rate: float | None = None
+    application_rate: float | None = None
+    response_rate: float | None = None
+    interview_rate: float | None = None
+    offer_rate: float | None = None
+    win_rate: float | None = None
+
+
+class PipelineSignalDto(BaseModel):
+    signal_type: str
+    dimension: str
+    key: str
+    description: str
+    sample_size: int
+    reliability: str
+    metric_value: float | None = None
+
+
+class AnalyticsOverviewResponse(BaseModel):
+    total_opportunities: int
+    funnel: ConversionFunnelDto
+    sources: list[DimensionPerformanceDto]
+    score_bands: list[ScoreBandPerformanceDto]
+    signals: list[PipelineSignalDto]
+    evaluated_at: datetime
+
+
+@app.get(
+    "/api/v1/analytics/overview",
+    response_model=AnalyticsOverviewResponse,
+    tags=["Pipeline Analytics"],
+)
+def get_analytics_overview(
+    outcome_repo: OpportunityOutcomeRepository = Depends(get_opportunity_outcome_repository),
+    opp_service: OpportunityPersistenceService = Depends(get_opportunity_persistence_service),
+    hist_service: HistoricalOutcomeService = Depends(get_historical_outcome_service),
+) -> AnalyticsOverviewResponse:
+    """
+    Retrieve deterministic aggregated conversion funnel and pipeline analytics.
+    Operates strictly on empirical outcome records without using an LLM.
+    """
+    try:
+        outcomes = outcome_repo.list_outcomes()
+        opp_details = opp_service.get_daily_opportunities()
+        total_opps = max(len(opp_details), len(outcomes))
+
+        metrics = hist_service.calculate_metrics(outcomes)
+        report = hist_service.generate_intelligence_report(outcomes)
+
+        reviewed_count = sum(
+            1
+            for o in outcomes
+            if o.current_status not in {
+                OutcomeLifecycleStatus.DISCOVERED,
+                OutcomeLifecycleStatus.SELECTED,
+            }
+        )
+        if reviewed_count == 0 and metrics.applications_made > 0:
+            reviewed_count = metrics.applications_made
+
+        review_rate = round(reviewed_count / total_opps, 4) if total_opps > 0 else None
+        app_rate = (
+            round(metrics.applications_made / reviewed_count, 4)
+            if reviewed_count > 0
+            else (round(metrics.applications_made / total_opps, 4) if total_opps > 0 else None)
+        )
+
+        funnel_dto = ConversionFunnelDto(
+            total_opportunities=total_opps,
+            opportunities_reviewed=reviewed_count,
+            applications_submitted=metrics.applications_made,
+            responses_received=metrics.responses_received,
+            interviews_held=metrics.interviews_held,
+            offers_received=metrics.offers_received,
+            wins_secured=metrics.wins_secured,
+            rejections_received=metrics.rejections_received,
+            no_responses_recorded=metrics.no_responses_recorded,
+            review_rate=review_rate,
+            application_rate=app_rate,
+            response_rate=metrics.overall_response_rate,
+            interview_rate=metrics.overall_interview_rate,
+            offer_rate=metrics.overall_offer_rate,
+            win_rate=metrics.overall_win_rate,
+        )
+
+        sources_dto = [
+            DimensionPerformanceDto(
+                dimension_name=s.dimension_name,
+                dimension_value=s.dimension_value,
+                total_opportunities=s.total_opportunities,
+                applications=s.applications,
+                responses=s.responses,
+                interviews=s.interviews,
+                offers=s.offers,
+                wins=s.wins,
+                rejections=s.rejections,
+                no_responses=s.no_responses,
+                response_rate=s.response_rate,
+                interview_rate=s.interview_rate,
+                offer_rate=s.offer_rate,
+                win_rate=s.win_rate,
+            )
+            for s in metrics.sources
+        ]
+
+        score_bands_dto = [
+            ScoreBandPerformanceDto(
+                band_name=sb.band_name,
+                min_score=sb.min_score,
+                max_score=sb.max_score,
+                total_opportunities=sb.total_opportunities,
+                applications=sb.applications,
+                responses=sb.responses,
+                interviews=sb.interviews,
+                offers=sb.offers,
+                wins=sb.wins,
+                response_rate=sb.response_rate,
+                interview_rate=sb.interview_rate,
+                win_rate=sb.win_rate,
+            )
+            for sb in metrics.score_bands
+        ]
+
+        signals_dto = [
+            PipelineSignalDto(
+                signal_type=sig.signal_type,
+                dimension=sig.dimension,
+                key=sig.key,
+                description=sig.description,
+                sample_size=sig.sample_size,
+                reliability=sig.reliability.value,
+                metric_value=sig.metric_value,
+            )
+            for sig in report.signals
+        ]
+
+        return AnalyticsOverviewResponse(
+            total_opportunities=total_opps,
+            funnel=funnel_dto,
+            sources=sources_dto,
+            score_bands=score_bands_dto,
+            signals=signals_dto,
+            evaluated_at=datetime.now(timezone.utc),
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to generate analytics overview: {exc}",
+        ) from exc
+
+
 # --- Mount Frontend Static Files ---
 _frontend_dir = Path(__file__).resolve().parent.parent / "frontend"
 if _frontend_dir.exists() and _frontend_dir.is_dir():
