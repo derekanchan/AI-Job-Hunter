@@ -1,4 +1,4 @@
-﻿"""
+"""
 End-to-End Operator Workflow Integration & Pipeline Telemetry Test Suite.
 
 Verifies the complete operator journey:
@@ -467,7 +467,8 @@ def test_05_application_submission_workflow_and_preconditions(workflow_harness):
         json={"event_type": "reviewed", "reason": "Approved by operator"},
     )
     assert review_res.status_code == 201
-    workflow_harness["opp_repo"].update_pipeline_status(opp_id, PipelineStatus.REVIEWED)
+    # Verify Stage 15C.02 synchronization: opp status automatically updated to REVIEWED by endpoint
+    assert workflow_harness["opp_repo"].get_by_id(opp_id).status == PipelineStatus.REVIEWED
 
     # Now submission succeeds
     res_success = client.post(f"/opportunities/{opp_id}/submissions", json=sub_payload)
@@ -596,9 +597,8 @@ def test_08_full_integrated_operator_lifecycle(workflow_harness):
         },
     )
     assert review_res.status_code == 201
-
-    # Reflect reviewed status in opp repo for submission precondition
-    workflow_harness["opp_repo"].update_pipeline_status(opp_id, PipelineStatus.REVIEWED)
+    # Verify Stage 15C.02 synchronization: opp status automatically updated to REVIEWED by endpoint
+    assert workflow_harness["opp_repo"].get_by_id(opp_id).status == PipelineStatus.REVIEWED
 
     # Step 4: Operator invokes AI Tailoring (POST /opportunities/{id}/tailor)
     tailor_res = client.post(f"/opportunities/{opp_id}/tailor")

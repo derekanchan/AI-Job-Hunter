@@ -491,6 +491,7 @@ def record_opportunity_outcome_event(
     request: RecordOutcomeEventRequest,
     outcome_repo: OpportunityOutcomeRepository = Depends(get_opportunity_outcome_repository),
     opp_service: OpportunityPersistenceService = Depends(get_opportunity_persistence_service),
+    opp_repo: OpportunityRepository = Depends(get_opportunity_repository),
 ):
     """
     Record an outcome event and transition the opportunity's historical lifecycle state.
@@ -577,6 +578,26 @@ def record_opportunity_outcome_event(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail=f"Failed to update outcome status: {exc}",
             ) from exc
+
+        # Synchronize opportunity pipeline status for canonical lifecycle transitions
+        target_pipe_status = None
+        if target_status == OutcomeLifecycleStatus.REVIEWED:
+            is_hold = bool(request.metadata and str(request.metadata.get("verdict", "")).upper() == "HOLD")
+            if not is_hold:
+                target_pipe_status = PipelineStatus.REVIEWED
+        elif target_status == OutcomeLifecycleStatus.REJECTED:
+            target_pipe_status = PipelineStatus.REJECTED
+        elif target_status == OutcomeLifecycleStatus.WITHDRAWN:
+            target_pipe_status = PipelineStatus.WITHDRAWN
+
+        if target_pipe_status is not None:
+            try:
+                opp_repo.update_pipeline_status(opportunity_id, target_pipe_status)
+            except RepositoryError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail=f"Failed to synchronize opportunity pipeline status: {exc}",
+                ) from exc
 
     # 3. Record the append-only event
     event = OutcomeEvent(

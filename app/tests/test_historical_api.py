@@ -23,8 +23,10 @@ from app.main import (
     get_historical_outcome_service,
     get_opportunity_outcome_repository,
     get_opportunity_persistence_service,
+    get_opportunity_repository,
 )
 from app.repositories.opportunity_outcome_repository import OpportunityOutcomeRepository
+from app.repositories.opportunity_repository import OpportunityRepository
 from app.services.historical_outcome_service import HistoricalOutcomeService
 from app.services.opportunity_persistence_service import (
     OpportunityDetail,
@@ -43,9 +45,15 @@ def mock_opp_service():
 
 
 @pytest.fixture
-def client(mock_outcome_repo, mock_opp_service):
+def mock_opp_repo():
+    return MagicMock(spec=OpportunityRepository)
+
+
+@pytest.fixture
+def client(mock_outcome_repo, mock_opp_service, mock_opp_repo):
     app.dependency_overrides[get_opportunity_outcome_repository] = lambda: mock_outcome_repo
     app.dependency_overrides[get_opportunity_persistence_service] = lambda: mock_opp_service
+    app.dependency_overrides[get_opportunity_repository] = lambda: mock_opp_repo
     app.dependency_overrides[get_historical_outcome_service] = lambda: HistoricalOutcomeService()
     yield TestClient(app)
     app.dependency_overrides.clear()
@@ -357,3 +365,52 @@ def test_terminal_state_mutation_rejected(client, mock_outcome_repo):
     )
     assert resp.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
     assert "Invalid lifecycle transition" in resp.json()["detail"]
+
+
+def test_record_outcome_event_synchronizes_opportunity_pipeline_status_to_reviewed(
+    client, mock_outcome_repo, mock_opp_service, mock_opp_repo
+):
+    """
+    Stage 15C.02 Focused Test:
+    Verifies that POST /opportunities/{id}/outcomes/events with event_type='reviewed'
+    automatically synchronizes opportunities.status to PipelineStatus.REVIEWED
+    without any manual out-of-band opp_repo.update_pipeline_status call.
+    """
+    opp_id = uuid4()
+    doc_id = uuid4()
+    detail = make_sample_opportunity_detail(opp_id, doc_id)
+    assert detail.opportunity.status == PipelineStatus.QUEUED
+
+    mock_opp_service.get_opportunity_by_id.return_value = detail
+    initial_outcome = make_sample_outcome(opp_id, doc_id, OutcomeLifecycleStatus.SELECTED)
+    mock_outcome_repo.get_outcome_by_opportunity_id.return_value = None
+    mock_outcome_repo.save_outcome.return_value = initial_outcome
+
+    reviewed_outcome = initial_outcome.transition_to(OutcomeLifecycleStatus.REVIEWED)
+    mock_outcome_repo.update_outcome.return_value = reviewed_outcome
+
+    event = OutcomeEvent(
+        outcome_id=initial_outcome.id,
+        opportunity_id=opp_id,
+        source_document_id=doc_id,
+        event_type=OutcomeEventType.REVIEWED,
+    )
+    mock_outcome_repo.record_event.return_value = event
+    mock_outcome_repo.get_events_for_opportunity.return_value = [event]
+
+    # POST review event
+    resp = client.post(
+        f"/opportunities/{opp_id}/outcomes/events",
+        json={"event_type": "reviewed", "reason": "Approved by human operator"},
+    )
+
+    assert resp.status_code == status.HTTP_201_CREATED
+    assert resp.json()["outcome"]["current_status"] == "reviewed"
+    assert len(resp.json()["events"]) == 1
+    assert resp.json()["events"][0]["event_type"] == "reviewed"
+
+    # Crucial assertion: opp_repo.update_pipeline_status was called automatically
+    # with PipelineStatus.REVIEWED, establishing the submission precondition!
+    mock_opp_repo.update_pipeline_status.assert_called_once_with(
+        opp_id, PipelineStatus.REVIEWED
+    )
