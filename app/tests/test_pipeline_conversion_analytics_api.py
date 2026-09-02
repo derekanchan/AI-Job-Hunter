@@ -1,4 +1,4 @@
-﻿"""
+"""
 Tests for Pipeline Conversion Analytics API (GET /api/v1/analytics/overview).
 """
 
@@ -42,9 +42,16 @@ class InMemoryOpportunityOutcomeRepository:
 class InMemoryOpportunityPersistenceService:
     def __init__(self, opp_details: list[OpportunityDetail] | None = None) -> None:
         self.details = opp_details or []
+        self.count_calls = 0
+        self.get_daily_calls = 0
 
     def get_daily_opportunities(self, status: PipelineStatus | None = None) -> list[OpportunityDetail]:
+        self.get_daily_calls += 1
         return list(self.details)
+
+    def count_opportunities(self) -> int:
+        self.count_calls += 1
+        return len(self.details)
 
 
 @pytest.fixture
@@ -243,3 +250,50 @@ def test_analytics_overview_zero_denominator_robustness(analytics_client):
     assert funnel["response_rate"] is None
     assert funnel["interview_rate"] is None
     assert funnel["win_rate"] is None
+
+
+def test_analytics_overview_uses_lightweight_count_without_n_plus_one(analytics_client):
+    """Test 6: Total opportunities count uses lightweight count_opportunities without evidence queries."""
+    client = analytics_client["client"]
+    opp_service = analytics_client["opp_service"]
+
+    # Populate 5 mock details
+    opp_service.details = [
+        OpportunityDetail(
+            opportunity=Opportunity(
+                id=uuid4(),
+                source_document_id=uuid4(),
+                recommendation=Recommendation.APPLY,
+                opportunity_score=85.0,
+                priority=PriorityTier.HIGH,
+                status=PipelineStatus.QUEUED,
+                recommendation_confidence=0.9,
+                evaluated_at=datetime.now(timezone.utc),
+            )
+        )
+        for _ in range(5)
+    ]
+
+    res = client.get("/api/v1/analytics/overview")
+    assert res.status_code == 200
+    data = res.json()
+
+    assert data["total_opportunities"] == 5
+    assert data["funnel"]["total_opportunities"] == 5
+    assert opp_service.count_calls == 1
+    assert opp_service.get_daily_calls == 0  # Zero N+1 daily lookups!
+
+
+def test_analytics_overview_repository_error_propagation(analytics_client):
+    """Test 7: Repository exceptions produce standard HTTP 500 error response."""
+    client = analytics_client["client"]
+    outcome_repo = analytics_client["outcome_repo"]
+
+    def blow_up(*args, **kwargs):
+        raise RuntimeError("Simulated database connection failure")
+
+    outcome_repo.list_outcomes = blow_up
+
+    res = client.get("/api/v1/analytics/overview")
+    assert res.status_code == 500
+    assert "Failed to generate analytics overview" in res.json()["detail"]

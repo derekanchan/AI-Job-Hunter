@@ -54,6 +54,12 @@ class InMemoryMockOpportunityRepository:
         results.sort(key=lambda o: o.queue_position or 999999)
         return results
 
+    def get_active_opportunities(self) -> list[Opportunity]:
+        return [
+            opp for opp in self.records.values()
+            if opp.status in {PipelineStatus.EVALUATED, PipelineStatus.QUEUED, PipelineStatus.DISCOVERED}
+        ]
+
     def update_queue_state(
         self,
         opportunity_id: UUID | str,
@@ -225,3 +231,32 @@ def test_coordinator_concurrency_simulation_sequential_addition() -> None:
     daily_queue = repo.get_daily_opportunities()
     assert daily_queue[0].id == super_candidate.id
     assert daily_queue[0].queue_position == 1
+
+
+def test_coordinator_reconciles_unpositioned_active_opportunities() -> None:
+    """Test that coordinator finds unpositioned active candidates and assigns 1..N positions."""
+    # Setup 22 opportunities in repository with status=QUEUED and queue_position=None
+    unpositioned = [
+        _make_opp(
+            score=82.5,
+            recommendation=Recommendation.REVIEW,
+            priority=PriorityTier.HIGH,
+            status=PipelineStatus.QUEUED,
+            queue_position=None,
+        )
+        for _ in range(22)
+    ]
+    repo = InMemoryMockOpportunityRepository(unpositioned)
+    coordinator = RollingQueueCoordinator(opportunity_repository=repo)
+
+    # Reconcile without passing new_opportunities
+    summary = coordinator.reconcile_and_update_queue()
+
+    assert summary.selected_count == 22
+    assert summary.displaced_count == 0
+    assert summary.updated_count == 22
+
+    # Now daily_queue should contain all 22 with positions 1..22
+    daily_queue = repo.get_daily_opportunities()
+    assert len(daily_queue) == 22
+    assert [opp.queue_position for opp in daily_queue] == list(range(1, 23))

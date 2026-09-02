@@ -304,6 +304,153 @@
             </div>
           </div>
 
+          <!-- Tab 5: Pipeline Analytics (Phase 5B) -->
+          <div class="tab-pane" id="paneAnalytics">
+            <div class="section-card">
+              <div class="analytics-header-row">
+                <div>
+                  <h3 class="section-title" style="margin-bottom: 4px;">Pipeline Conversion & Outcome Telemetry</h3>
+                  <p class="section-desc" style="margin-bottom: 0;">Empirical funnel progression, ATS source performance, and score-band calibration across the job hunting lifecycle.</p>
+                </div>
+                <div>
+                  <button class="btn btn-secondary btn-sm" id="btnRefreshAnalytics" title="Refresh Analytics Data">
+                    <span>🔄 Refresh Analytics</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Analytics Loading State -->
+              <div class="loading-state" id="analyticsLoadingState" style="display: none;">
+                <div class="spinner"></div>
+                <p>Loading conversion analytics...</p>
+              </div>
+
+              <!-- Analytics Error State -->
+              <div class="empty-state" id="analyticsErrorState" style="display: none;">
+                <div class="empty-icon">⚠️</div>
+                <h3 id="analyticsErrorTitle">Failed to load analytics</h3>
+                <p id="analyticsErrorMessage">An error occurred while communicating with the analytics API.</p>
+              </div>
+
+              <!-- Analytics Empty State Banner -->
+              <div class="empty-state" id="analyticsEmptyBanner" style="display: none; margin-bottom: 20px; padding: 16px; background: rgba(255, 255, 255, 0.02); border: 1px dashed var(--border-subtle, #334155); border-radius: var(--radius-md, 8px);">
+                <div class="empty-icon" style="font-size: 1.5rem; margin-bottom: 6px;">ℹ️</div>
+                <h4 style="margin: 0 0 4px 0; font-size: 0.95rem; color: var(--text-primary, #f8fafc);">Outcome Telemetry Cold Start</h4>
+                <p style="margin: 0; font-size: 0.85rem; color: var(--text-secondary, #94a3b8);">Historical outcome milestones (applications, responses, interviews, offers) have not yet been recorded. Conversion rates are marked as unavailable (<code>--</code>) rather than 0% until empirical data is collected.</p>
+              </div>
+
+              <!-- Analytics Content Container -->
+              <div id="analyticsContent">
+                <!-- 1. KPI Cards Grid -->
+                <div class="analytics-kpi-grid" id="analyticsKpiGrid">
+                  <div class="analytics-card">
+                    <span class="analytics-card-label">Total Pipeline</span>
+                    <span class="analytics-card-value" id="kpiTotalOpps">0</span>
+                    <span class="analytics-card-sub">Opportunities</span>
+                  </div>
+                  <div class="analytics-card">
+                    <span class="analytics-card-label">Reviewed</span>
+                    <span class="analytics-card-value" id="kpiReviewed">0</span>
+                    <span class="analytics-card-sub" id="kpiReviewedRate">--</span>
+                  </div>
+                  <div class="analytics-card">
+                    <span class="analytics-card-label">Applications</span>
+                    <span class="analytics-card-value" id="kpiApplications">0</span>
+                    <span class="analytics-card-sub" id="kpiAppRate">--</span>
+                  </div>
+                  <div class="analytics-card">
+                    <span class="analytics-card-label">Responses</span>
+                    <span class="analytics-card-value" id="kpiResponses">0</span>
+                    <span class="analytics-card-sub" id="kpiResponseRate">--</span>
+                  </div>
+                  <div class="analytics-card">
+                    <span class="analytics-card-label">Interviews</span>
+                    <span class="analytics-card-value" id="kpiInterviews">0</span>
+                    <span class="analytics-card-sub" id="kpiInterviewRate">--</span>
+                  </div>
+                  <div class="analytics-card">
+                    <span class="analytics-card-label">Offers</span>
+                    <span class="analytics-card-value" id="kpiOffers">0</span>
+                    <span class="analytics-card-sub" id="kpiOfferRate">--</span>
+                  </div>
+                  <div class="analytics-card">
+                    <span class="analytics-card-label">Wins</span>
+                    <span class="analytics-card-value highlight-win" id="kpiWins">0</span>
+                    <span class="analytics-card-sub" id="kpiWinRate">--</span>
+                  </div>
+                </div>
+
+                <!-- 2. Conversion Funnel Visualizer -->
+                <div class="funnel-container" id="analyticsFunnelContainer">
+                  <h4 class="sub-section-title" style="margin-bottom: 8px;">Lifecycle Conversion Funnel</h4>
+                  <div class="funnel-bars" id="funnelBars">
+                    <!-- Dynamic funnel steps injected here -->
+                  </div>
+                </div>
+
+                <!-- 3. Breakdowns Grid (Sources & Score Bands) -->
+                <div class="analytics-breakdown-grid">
+                  <!-- Sources Breakdown -->
+                  <div class="breakdown-card">
+                    <h4 class="sub-section-title" style="margin-bottom: 4px;">Source Performance</h4>
+                    <p class="section-desc" style="font-size: 0.8rem; margin-bottom: 8px;">Breakdown by job board, ATS platform, and discovery channel.</p>
+                    <div class="table-responsive">
+                      <table class="analytics-table" id="sourcesTable">
+                        <thead>
+                          <tr>
+                            <th>Source</th>
+                            <th>Opps</th>
+                            <th>Apps</th>
+                            <th>Resp</th>
+                            <th>Int</th>
+                            <th>Wins</th>
+                            <th>Resp %</th>
+                          </tr>
+                        </thead>
+                        <tbody id="sourcesTableBody">
+                          <tr><td colspan="7" class="text-muted">No source records available.</td></tr>
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  <!-- Score Bands Breakdown -->
+                  <div class="breakdown-card">
+                    <h4 class="sub-section-title" style="margin-bottom: 4px;">Score-Band Performance</h4>
+                    <p class="section-desc" style="font-size: 0.8rem; margin-bottom: 8px;">Conversion tracking correlated with opportunity capability score tiers.</p>
+                    <div class="table-responsive">
+                      <table class="analytics-table" id="scoreBandsTable">
+                        <thead>
+                          <tr>
+                            <th>Band</th>
+                            <th>Opps</th>
+                            <th>Apps</th>
+                            <th>Resp</th>
+                            <th>Int</th>
+                            <th>Wins</th>
+                            <th>Win %</th>
+                          </tr>
+                        </thead>
+                        <tbody id="scoreBandsTableBody">
+                          <tr><td colspan="7" class="text-muted">No score band records available.</td></tr>
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- 4. Empirical Signals Card -->
+                <div class="analytics-signals-card" id="analyticsSignalsCard">
+                  <h4 class="sub-section-title" style="margin-bottom: 4px;">Empirical Outcome Signals</h4>
+                  <p class="section-desc" style="font-size: 0.8rem; margin-bottom: 12px;">Descriptive statistical observations detected by HistoricalOutcomeService (min sample size = 5).</p>
+                  <div class="signals-list" id="analyticsSignalsList">
+                    <p class="text-muted">No empirical signals recorded.</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
         </div>
       </div>
     </section>

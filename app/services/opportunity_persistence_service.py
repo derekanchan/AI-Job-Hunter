@@ -54,6 +54,12 @@ class OpportunityPersistenceService:
         opportunities = self._opportunity_repo.get_daily_opportunities(status=status)
         return [self._enrich_opportunity(opp) for opp in opportunities]
 
+    def count_opportunities(self) -> int:
+        """
+        Count total opportunities without fetching evidence context.
+        """
+        return self._opportunity_repo.count_opportunities()
+
     def get_opportunity_by_id(
         self,
         opportunity_id: UUID | str,

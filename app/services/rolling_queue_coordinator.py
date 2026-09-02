@@ -66,7 +66,10 @@ class RollingQueueCoordinator:
         now = evaluated_at or datetime.now(timezone.utc)
 
         # 1. Fetch active queue opportunities from repository
-        existing_queued = self._opp_repo.get_daily_opportunities()
+        if hasattr(self._opp_repo, "get_active_opportunities"):
+            existing_queued = self._opp_repo.get_active_opportunities()
+        else:
+            existing_queued = self._opp_repo.get_daily_opportunities()
 
         # 2. Build combined candidate pool
         combined_pool: list[Opportunity] = list(existing_queued) + list(new_opportunities)
@@ -95,7 +98,12 @@ class RollingQueueCoordinator:
             )
 
             # Check if record already exists in repository
-            if target_opp.id in known_repo_ids:
+            is_existing = target_opp.id in known_repo_ids
+            if not is_existing and hasattr(self._opp_repo, "get_by_id") and self._opp_repo.get_by_id(target_opp.id) is not None:
+                is_existing = True
+                known_repo_ids.add(target_opp.id)
+
+            if is_existing:
                 # Only perform DB update if queue position or status has changed
                 if prev_status != PipelineStatus.QUEUED or prev_pos != target_opp.queue_position:
                     if not dry_run:
@@ -134,7 +142,12 @@ class RollingQueueCoordinator:
                 displaced_opp.id, (PipelineStatus.EVALUATED, None)
             )
 
-            if displaced_opp.id in known_repo_ids:
+            is_displaced_existing = displaced_opp.id in known_repo_ids
+            if not is_displaced_existing and hasattr(self._opp_repo, "get_by_id") and self._opp_repo.get_by_id(displaced_opp.id) is not None:
+                is_displaced_existing = True
+                known_repo_ids.add(displaced_opp.id)
+
+            if is_displaced_existing:
                 # Only demote if previously queued or assigned a position
                 if prev_status == PipelineStatus.QUEUED or prev_pos is not None:
                     if not dry_run:

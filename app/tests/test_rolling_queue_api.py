@@ -26,6 +26,12 @@ class FakeOpportunityRepository(OpportunityRepository):
             return [o for o in self._opportunities if o.status == status]
         return list(self._opportunities)
 
+    def get_active_opportunities(self) -> list[Opportunity]:
+        return list(self._opportunities)
+
+    def count_opportunities(self) -> int:
+        return len(self._opportunities)
+
     def get_by_id(self, opportunity_id) -> Opportunity | None:
         for opp in self._opportunities:
             if opp.id == opportunity_id:

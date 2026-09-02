@@ -96,6 +96,41 @@ class OpportunityRepository:
                 f"Database error while retrieving daily opportunities: {exc}"
             ) from exc
 
+    def count_opportunities(self) -> int:
+        """
+        Retrieve total count of opportunities in the database without fetching evidence records.
+        Uses PostgREST exact head count for minimal network and memory overhead.
+        """
+        if not hasattr(self, "_client") or self._client is None:
+            return len(self.get_daily_opportunities())
+        try:
+            response = self._client.table("opportunities").select("id", count="exact", head=True).execute()
+            return response.count if response.count is not None else 0
+        except Exception as exc:
+            raise RepositoryError(f"Database error while counting opportunities: {exc}") from exc
+
+    def get_active_opportunities(self) -> list[Opportunity]:
+        """
+        Retrieve all active/in-flight opportunities (QUEUED, EVALUATED, DISCOVERED)
+        regardless of whether queue_position has been assigned yet.
+        """
+        if not hasattr(self, "_client") or self._client is None:
+            return self.get_daily_opportunities()
+        try:
+            query = (
+                self._client.table("opportunities")
+                .select("*")
+                .in_("status", ["queued", "evaluated", "discovered"])
+            )
+            response = query.order("queue_position", nullsfirst=False).execute()
+            if not response.data:
+                return []
+            return [self._row_to_entity(row) for row in response.data]
+        except Exception as exc:
+            raise RepositoryError(
+                f"Database error while retrieving active opportunities: {exc}"
+            ) from exc
+
     def update_pipeline_status(
         self,
         opportunity_id: UUID | str,

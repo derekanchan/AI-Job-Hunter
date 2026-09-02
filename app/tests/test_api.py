@@ -363,6 +363,11 @@ def test_serve_frontend_index_html():
     assert "text/html" in response.headers.get("content-type", "")
     assert "AI Job Hunter" in response.text
     assert "Operator Review Console" in response.text
+    assert "paneAnalytics" in response.text
+    assert "kpiTotalOpps" in response.text
+    assert "funnelBars" in response.text
+    assert "sourcesTable" in response.text
+    assert "scoreBandsTable" in response.text
 
 
 def test_serve_frontend_styles_css():
@@ -370,6 +375,7 @@ def test_serve_frontend_styles_css():
     assert response.status_code == 200
     assert "text/css" in response.headers.get("content-type", "")
     assert "--bg-base" in response.text
+    assert "analytics-kpi-grid" in response.text
 
 
 def test_serve_frontend_app_js():
@@ -377,6 +383,8 @@ def test_serve_frontend_app_js():
     assert response.status_code == 200
     assert "application/javascript" in response.headers.get("content-type", "") or "text/javascript" in response.headers.get("content-type", "")
     assert "Operator Review Dashboard SPA" in response.text
+    assert "renderAnalyticsTab" in response.text
+    assert "formatRate" in response.text
 
 
 # --- Application Submission Endpoints ---

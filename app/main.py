@@ -1209,8 +1209,12 @@ def get_analytics_overview(
     """
     try:
         outcomes = outcome_repo.list_outcomes()
-        opp_details = opp_service.get_daily_opportunities()
-        total_opps = max(len(opp_details), len(outcomes))
+        opp_count = (
+            opp_service.count_opportunities()
+            if hasattr(opp_service, "count_opportunities")
+            else len(opp_service.get_daily_opportunities())
+        )
+        total_opps = max(opp_count, len(outcomes))
 
         metrics = hist_service.calculate_metrics(outcomes)
         report = hist_service.generate_intelligence_report(outcomes)

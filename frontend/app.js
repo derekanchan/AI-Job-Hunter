@@ -99,6 +99,33 @@
     outcomeStatusBadge: document.getElementById('outcomeStatusBadge'),
     eventTimeline: document.getElementById('eventTimeline'),
 
+    // Pipeline Analytics (Phase 5B)
+    paneAnalytics: document.getElementById('paneAnalytics'),
+    btnRefreshAnalytics: document.getElementById('btnRefreshAnalytics'),
+    analyticsLoadingState: document.getElementById('analyticsLoadingState'),
+    analyticsErrorState: document.getElementById('analyticsErrorState'),
+    analyticsErrorTitle: document.getElementById('analyticsErrorTitle'),
+    analyticsErrorMessage: document.getElementById('analyticsErrorMessage'),
+    analyticsEmptyBanner: document.getElementById('analyticsEmptyBanner'),
+    analyticsContent: document.getElementById('analyticsContent'),
+    kpiTotalOpps: document.getElementById('kpiTotalOpps'),
+    kpiReviewed: document.getElementById('kpiReviewed'),
+    kpiReviewedRate: document.getElementById('kpiReviewedRate'),
+    kpiApplications: document.getElementById('kpiApplications'),
+    kpiAppRate: document.getElementById('kpiAppRate'),
+    kpiResponses: document.getElementById('kpiResponses'),
+    kpiResponseRate: document.getElementById('kpiResponseRate'),
+    kpiInterviews: document.getElementById('kpiInterviews'),
+    kpiInterviewRate: document.getElementById('kpiInterviewRate'),
+    kpiOffers: document.getElementById('kpiOffers'),
+    kpiOfferRate: document.getElementById('kpiOfferRate'),
+    kpiWins: document.getElementById('kpiWins'),
+    kpiWinRate: document.getElementById('kpiWinRate'),
+    funnelBars: document.getElementById('funnelBars'),
+    sourcesTableBody: document.getElementById('sourcesTableBody'),
+    scoreBandsTableBody: document.getElementById('scoreBandsTableBody'),
+    analyticsSignalsList: document.getElementById('analyticsSignalsList'),
+
     // Confirmation Modal Dialog
     decisionDialog: document.getElementById('decisionDialog'),
     dialogJobTitle: document.getElementById('dialogJobTitle'),
@@ -281,6 +308,11 @@
   // --- Safe Text Node Escaping ---
   function safeText(str, fallback = '--') {
     return (str !== null && str !== undefined && String(str).trim() !== '') ? String(str) : fallback;
+  }
+
+  function formatRate(rate) {
+    if (rate === null || rate === undefined || isNaN(rate)) return '--';
+    return `${(Number(rate) * 100).toFixed(1)}%`;
   }
 
   // --- Health Check Execution ---
@@ -749,6 +781,243 @@
     });
   }
 
+  // --- Pipeline Conversion Analytics Rendering (Phase 5B) ---
+  async function renderAnalyticsTab() {
+    if (!el.paneAnalytics) return;
+
+    // 1. Enter loading state
+    el.analyticsLoadingState.style.display = 'block';
+    el.analyticsErrorState.style.display = 'none';
+    el.analyticsEmptyBanner.style.display = 'none';
+    el.analyticsContent.style.display = 'none';
+
+    try {
+      const data = await API.getAnalyticsOverview();
+      const funnel = data.funnel || {};
+
+      // 2. Populate KPI Cards
+      el.kpiTotalOpps.textContent = safeText(funnel.total_opportunities ?? data.total_opportunities, '0');
+      el.kpiReviewed.textContent = safeText(funnel.opportunities_reviewed, '0');
+      el.kpiReviewedRate.textContent = funnel.review_rate !== null ? `Review Rate: ${formatRate(funnel.review_rate)}` : '--';
+
+      el.kpiApplications.textContent = safeText(funnel.applications_submitted, '0');
+      el.kpiAppRate.textContent = funnel.application_rate !== null ? `App Rate: ${formatRate(funnel.application_rate)}` : '--';
+
+      el.kpiResponses.textContent = safeText(funnel.responses_received, '0');
+      el.kpiResponseRate.textContent = funnel.response_rate !== null ? `Resp Rate: ${formatRate(funnel.response_rate)}` : '--';
+
+      el.kpiInterviews.textContent = safeText(funnel.interviews_held, '0');
+      el.kpiInterviewRate.textContent = funnel.interview_rate !== null ? `Interview Rate: ${formatRate(funnel.interview_rate)}` : '--';
+
+      el.kpiOffers.textContent = safeText(funnel.offers_received, '0');
+      el.kpiOfferRate.textContent = funnel.offer_rate !== null ? `Offer Rate: ${formatRate(funnel.offer_rate)}` : '--';
+
+      el.kpiWins.textContent = safeText(funnel.wins_secured, '0');
+      el.kpiWinRate.textContent = funnel.win_rate !== null ? `Win Rate: ${formatRate(funnel.win_rate)}` : '--';
+
+      // 3. Truthful Empty Telemetry Handling
+      const hasTelemetry = Number(funnel.applications_submitted || 0) > 0;
+      if (!hasTelemetry) {
+        el.analyticsEmptyBanner.style.display = 'block';
+      } else {
+        el.analyticsEmptyBanner.style.display = 'none';
+      }
+
+      // 4. Render Funnel Steps Visualization
+      el.funnelBars.innerHTML = '';
+      const totalBaseline = Math.max(Number(funnel.total_opportunities || 0), 1);
+
+      const funnelSteps = [
+        { label: '1. Ingested & Evaluated', count: funnel.total_opportunities || 0, rate: null, color: '#38bdf8' },
+        { label: '2. Reviewed by Operator', count: funnel.opportunities_reviewed || 0, rate: funnel.review_rate, color: '#818cf8' },
+        { label: '3. Applications Submitted', count: funnel.applications_submitted || 0, rate: funnel.application_rate, color: '#a78bfa' },
+        { label: '4. Recruiter Responses', count: funnel.responses_received || 0, rate: funnel.response_rate, color: '#f59e0b' },
+        { label: '5. Interviews Conducted', count: funnel.interviews_held || 0, rate: funnel.interview_rate, color: '#ec4899' },
+        { label: '6. Offers Extended', count: funnel.offers_received || 0, rate: funnel.offer_rate, color: '#06b6d4' },
+        { label: '7. Offers Won / Hired', count: funnel.wins_secured || 0, rate: funnel.win_rate, color: '#10b981' }
+      ];
+
+      funnelSteps.forEach(step => {
+        const stepEl = document.createElement('div');
+        stepEl.className = 'funnel-step';
+
+        const headerEl = document.createElement('div');
+        headerEl.className = 'funnel-step-header';
+
+        const labelSpan = document.createElement('span');
+        labelSpan.textContent = step.label;
+
+        const countSpan = document.createElement('span');
+        countSpan.className = 'funnel-step-count';
+        const rateSuffix = step.rate !== null ? ` (${formatRate(step.rate)})` : '';
+        countSpan.textContent = `${step.count}${rateSuffix}`;
+
+        headerEl.appendChild(labelSpan);
+        headerEl.appendChild(countSpan);
+
+        const barBg = document.createElement('div');
+        barBg.className = 'funnel-bar-bg';
+
+        const barFill = document.createElement('div');
+        barFill.className = 'funnel-bar-fill';
+        const fillWidth = (funnel.total_opportunities || 0) > 0
+          ? Math.min(Math.max((step.count / totalBaseline) * 100, 0), 100)
+          : 0;
+        barFill.style.width = `${fillWidth}%`;
+        barFill.style.backgroundColor = step.color;
+
+        barBg.appendChild(barFill);
+        stepEl.appendChild(headerEl);
+        stepEl.appendChild(barBg);
+        el.funnelBars.appendChild(stepEl);
+      });
+
+      // 5. Render Sources Table
+      el.sourcesTableBody.innerHTML = '';
+      const sources = data.sources || [];
+      if (sources.length === 0) {
+        const emptyRow = document.createElement('tr');
+        const emptyCell = document.createElement('td');
+        emptyCell.colSpan = 7;
+        emptyCell.className = 'text-muted';
+        emptyCell.textContent = 'No source breakdown records available.';
+        emptyRow.appendChild(emptyCell);
+        el.sourcesTableBody.appendChild(emptyRow);
+      } else {
+        sources.forEach(src => {
+          const row = document.createElement('tr');
+
+          const tdSrc = document.createElement('td');
+          tdSrc.style.fontWeight = '600';
+          tdSrc.textContent = src.dimension_value || 'unknown';
+
+          const tdOpps = document.createElement('td');
+          tdOpps.textContent = safeText(src.total_opportunities, '0');
+
+          const tdApps = document.createElement('td');
+          tdApps.textContent = safeText(src.applications, '0');
+
+          const tdResp = document.createElement('td');
+          tdResp.textContent = safeText(src.responses, '0');
+
+          const tdInt = document.createElement('td');
+          tdInt.textContent = safeText(src.interviews, '0');
+
+          const tdWins = document.createElement('td');
+          tdWins.textContent = safeText(src.wins, '0');
+
+          const tdRate = document.createElement('td');
+          tdRate.textContent = formatRate(src.response_rate);
+
+          row.appendChild(tdSrc);
+          row.appendChild(tdOpps);
+          row.appendChild(tdApps);
+          row.appendChild(tdResp);
+          row.appendChild(tdInt);
+          row.appendChild(tdWins);
+          row.appendChild(tdRate);
+
+          el.sourcesTableBody.appendChild(row);
+        });
+      }
+
+      // 6. Render Score Bands Table
+      el.scoreBandsTableBody.innerHTML = '';
+      const bands = data.score_bands || [];
+      if (bands.length === 0) {
+        const emptyRow = document.createElement('tr');
+        const emptyCell = document.createElement('td');
+        emptyCell.colSpan = 7;
+        emptyCell.className = 'text-muted';
+        emptyCell.textContent = 'No score band records available.';
+        emptyRow.appendChild(emptyCell);
+        el.scoreBandsTableBody.appendChild(emptyRow);
+      } else {
+        bands.forEach(band => {
+          const row = document.createElement('tr');
+
+          const tdBand = document.createElement('td');
+          tdBand.style.fontWeight = '600';
+          tdBand.textContent = band.band_name || `${band.min_score}-${band.max_score}`;
+
+          const tdOpps = document.createElement('td');
+          tdOpps.textContent = safeText(band.total_opportunities, '0');
+
+          const tdApps = document.createElement('td');
+          tdApps.textContent = safeText(band.applications, '0');
+
+          const tdResp = document.createElement('td');
+          tdResp.textContent = safeText(band.responses, '0');
+
+          const tdInt = document.createElement('td');
+          tdInt.textContent = safeText(band.interviews, '0');
+
+          const tdWins = document.createElement('td');
+          tdWins.textContent = safeText(band.wins, '0');
+
+          const tdRate = document.createElement('td');
+          tdRate.textContent = formatRate(band.win_rate);
+
+          row.appendChild(tdBand);
+          row.appendChild(tdOpps);
+          row.appendChild(tdApps);
+          row.appendChild(tdResp);
+          row.appendChild(tdInt);
+          row.appendChild(tdWins);
+          row.appendChild(tdRate);
+
+          el.scoreBandsTableBody.appendChild(row);
+        });
+      }
+
+      // 7. Render Empirical Signals List
+      el.analyticsSignalsList.innerHTML = '';
+      const signals = data.signals || [];
+      if (signals.length === 0) {
+        const p = document.createElement('p');
+        p.className = 'text-muted';
+        p.textContent = 'No empirical outcome signals recorded.';
+        el.analyticsSignalsList.appendChild(p);
+      } else {
+        signals.forEach(sig => {
+          const card = document.createElement('div');
+          card.className = 'signal-card';
+
+          const info = document.createElement('div');
+          info.className = 'signal-info';
+
+          const keySpan = document.createElement('span');
+          keySpan.className = 'signal-key';
+          keySpan.textContent = `[${(sig.signal_type || 'SIGNAL').toUpperCase()}] ${sig.dimension}:${sig.key}`;
+
+          const descSpan = document.createElement('span');
+          descSpan.className = 'signal-desc';
+          descSpan.textContent = sig.description || '';
+
+          info.appendChild(keySpan);
+          info.appendChild(descSpan);
+
+          const relSpan = document.createElement('span');
+          relSpan.className = `badge ${(sig.reliability || 'insufficient').toLowerCase()}`;
+          relSpan.textContent = (sig.reliability || 'ESTIMATED').toUpperCase();
+
+          card.appendChild(info);
+          card.appendChild(relSpan);
+          el.analyticsSignalsList.appendChild(card);
+        });
+      }
+
+      // 8. Reveal content
+      el.analyticsContent.style.display = 'block';
+    } catch (err) {
+      el.analyticsErrorTitle.textContent = 'Failed to load analytics';
+      el.analyticsErrorMessage.textContent = err.message || 'Error fetching telemetry data from API.';
+      el.analyticsErrorState.style.display = 'block';
+    } finally {
+      el.analyticsLoadingState.style.display = 'none';
+    }
+  }
+
   // --- Decision Action Handlers ---
   function openDecisionModal(actionType, eventType, targetState) {
     if (!state.selectedOpportunity) {
@@ -1122,6 +1391,11 @@ ${artifact.cover_letter.full_text}
     el.btnPostAppCancel.addEventListener('click', closePostAppModal);
     el.btnPostAppClose.addEventListener('click', closePostAppModal);
 
+    // Pipeline Analytics Refresh
+    if (el.btnRefreshAnalytics) {
+      el.btnRefreshAnalytics.addEventListener('click', () => renderAnalyticsTab());
+    }
+
     // Tab Switching
     el.tabBtns.forEach(btn => {
       btn.addEventListener('click', () => {
@@ -1134,6 +1408,10 @@ ${artifact.cover_letter.full_text}
         btn.classList.add('active');
         const targetPane = document.getElementById(`pane${tab.charAt(0).toUpperCase() + tab.slice(1)}`);
         if (targetPane) targetPane.classList.add('active');
+
+        if (tab === 'analytics') {
+          renderAnalyticsTab();
+        }
       });
     });
   }
