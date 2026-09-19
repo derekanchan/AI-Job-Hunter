@@ -284,3 +284,76 @@ def test_invariants_deduplication_never_performs_intelligence(dedup_service):
     methods = dir(dedup_service)
     for forbidden in ("score", "recommend", "evaluate_scope", "apply_constraints", "select_queue"):
         assert forbidden not in methods, f"Forbidden intelligence method '{forbidden}' found on DeduplicationService"
+
+
+# -------------------------------------------------------------------
+# Level-4 Invariant Regression Tests
+# -------------------------------------------------------------------
+
+def test_same_source_different_external_ids_never_merge_level_4(dedup_service):
+    """
+    Invariant: For the SAME source, two records with different non-empty external IDs
+    must NEVER merge through Level 4, even if their canonical fingerprints match.
+    """
+    existing = create_mock_normalized_opportunity(
+        source_name="test_source",
+        external_id="PAY-101",
+        source_url="https://acme.com/jobs/PAY-101",
+        title="Senior Software Engineer",
+        company_name="Acme",
+        location_raw="Mumbai",
+        employment_type_raw="Full Time",
+        raw_content="Payments Platform Team - Requisition PAY-101.",
+    )
+    existing_id = dedup_service.build_identity(existing)
+
+    incoming = create_mock_normalized_opportunity(
+        source_name="test_source",
+        external_id="INFRA-204",
+        source_url="https://acme.com/jobs/INFRA-204",
+        title="Senior Software Engineer",
+        company_name="Acme",
+        location_raw="Mumbai",
+        employment_type_raw="Full Time",
+        raw_content="Core Infrastructure Team - Requisition INFRA-204.",
+    )
+
+    decision = dedup_service.evaluate(incoming, [existing_id])
+
+    assert decision.status == DeduplicationStatus.NEW
+    assert decision.canonical_opportunity_id != existing_id.canonical_opportunity_id
+    assert decision.match_type == IdentityMatchType.NONE
+
+
+def test_same_source_missing_external_ids_fingerprint_merge_eligible(dedup_service):
+    """
+    Missing/empty external IDs remain eligible for normal Level-4 fingerprint matching.
+    """
+    existing = create_mock_normalized_opportunity(
+        source_name="test_source",
+        external_id=None,
+        source_url="https://acme.com/jobs/1",
+        title="Senior Software Engineer",
+        company_name="Acme",
+        location_raw="Mumbai",
+        employment_type_raw="Full Time",
+        raw_content="Job description variant 1.",
+    )
+    existing_id = dedup_service.build_identity(existing)
+
+    incoming = create_mock_normalized_opportunity(
+        source_name="test_source",
+        external_id=None,
+        source_url="https://acme.com/jobs/2",
+        title="Senior Software Engineer",
+        company_name="Acme",
+        location_raw="Mumbai",
+        employment_type_raw="Full Time",
+        raw_content="Job description variant 2.",
+    )
+
+    decision = dedup_service.evaluate(incoming, [existing_id])
+
+    assert decision.status == DeduplicationStatus.MERGE_CANDIDATE
+    assert decision.canonical_opportunity_id == existing_id.canonical_opportunity_id
+    assert decision.match_type == IdentityMatchType.CANONICAL_FINGERPRINT

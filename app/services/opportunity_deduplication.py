@@ -164,6 +164,18 @@ class OpportunityDeduplicationService:
         # -------------------------------------------------------------
         if normalized.title and normalized.company_name:
             for existing in existing_identities:
+                # Invariant: Same-source requisitions with different non-empty
+                # external IDs must not match through Level-4 fingerprint fallback.
+                if (
+                    existing.source_name == normalized.source_name
+                    and existing.external_id
+                    and normalized.external_id
+                    and existing.external_id.strip()
+                    and normalized.external_id.strip()
+                    and existing.external_id.strip() != normalized.external_id.strip()
+                ):
+                    continue
+
                 if existing.canonical_fingerprint == incoming_fingerprint:
                     return DeduplicationDecision(
                         status=DeduplicationStatus.MERGE_CANDIDATE,
