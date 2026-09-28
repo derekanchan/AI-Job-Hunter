@@ -5,6 +5,12 @@ from uuid import UUID
 
 from app.domain.ai_semantic_assessment import SemanticAssessment, SemanticStatus
 from app.domain.application_scope import ApplicationScope, LocationType, WorkArrangement
+from app.domain.capability_profile import (
+    PRIMARY_CAPABILITIES,
+    SECONDARY_CAPABILITIES,
+    RoleFitClassification,
+    classify_role_and_capabilities,
+)
 from app.domain.evidence import Evidence
 from app.domain.opportunity_recommendation import (
     OpportunityRecommendationResult,
@@ -264,13 +270,37 @@ class OpportunityRecommendationService:
         confidence = round(max(0.20, min(1.0, confidence)), 2)
 
         # 5. DECISION HIERARCHY
-        min_threshold = scope.minimum_match_score  # e.g. 70.0
+        min_threshold = max(75.0, scope.minimum_match_score)
 
-        if score_result.overall_score < 55.0:
+        # Check if opportunity is CORE_FIT when evaluated against personalized capability profile
+        is_cap_profile = any(s in scope.preferred_skills for s in (PRIMARY_CAPABILITIES + SECONDARY_CAPABILITIES))
+        is_core_role = True
+        if is_cap_profile:
+            exp_lower = score_result.explanation.lower()
+            if "adjacent fit:" in exp_lower or "support fit:" in exp_lower or "low_fit_technical" in exp_lower:
+                is_core_role = False
+            elif "core fit:" in exp_lower:
+                is_core_role = True
+            else:
+                title_val = next((e.value for e in evidence if e.category.value == "job_title"), "")
+                content_val = " ".join(e.supporting_text for e in evidence if e.supporting_text)
+                skills_val = [e.value for e in evidence if e.category.value in ("skill", "technology")]
+                if title_val or skills_val:
+                    cap_res = classify_role_and_capabilities(
+                        job_title=title_val,
+                        job_content=content_val,
+                        extracted_skills=skills_val,
+                        is_disqualified=(deterministic_result.status == EvaluationStatus.DISQUALIFIED),
+                    )
+                    is_core_role = (cap_res.role_fit == RoleFitClassification.CORE_FIT)
+                else:
+                    is_core_role = False
+
+        if score_result.overall_score <= 55.0 or score_result.priority == PriorityTier.LOW:
             recommendation = Recommendation.SKIP
             summary = (
-                f"Opportunity fit score ({score_result.overall_score}/100) is too low "
-                f"to warrant application effort."
+                f"Opportunity fit score ({score_result.overall_score}/100) or priority ({score_result.priority.value.upper()}) "
+                f"is too low to warrant application effort."
             )
         elif has_critical_unknown or review_factors:
             recommendation = Recommendation.REVIEW
@@ -278,6 +308,18 @@ class OpportunityRecommendationService:
             summary = (
                 f"Opportunity fit is promising ({score_result.overall_score}/100), "
                 f"but requires human review before applying. Needs verification: {reasons_text}."
+            )
+        elif not is_core_role:
+            recommendation = Recommendation.REVIEW
+            summary = (
+                f"Opportunity match ({score_result.overall_score}/100) is strong but role is not CORE_FIT; "
+                f"requires human review before applying."
+            )
+        elif confidence < 0.80:
+            recommendation = Recommendation.REVIEW
+            summary = (
+                f"Opportunity fit ({score_result.overall_score}/100) is high but confidence ({confidence:.2f}) "
+                f"is below 0.80 threshold; requires human review."
             )
         elif score_result.overall_score >= min_threshold:
             recommendation = Recommendation.APPLY

@@ -52,7 +52,7 @@ class SourceRegistryRepository:
             "configuration_status": config_status,
             "operational_health": op_health,
             "metadata": meta_dict,
-            "registered_at": registration.registered_at.isoformat(),
+            "created_at": registration.registered_at.isoformat(),
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }
 

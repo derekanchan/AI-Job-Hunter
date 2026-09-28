@@ -10,7 +10,7 @@ from app.domain.opportunity_recommendation import Recommendation
 from app.domain.opportunity_score import PriorityTier
 
 MAX_QUEUE_CAPACITY: int = 25
-MIN_ELIGIBLE_SCORE: float = 55.0
+MIN_ELIGIBLE_SCORE: float = 65.0
 
 ELIGIBLE_PIPELINE_STATUSES: frozenset[PipelineStatus] = frozenset(
     {
@@ -81,7 +81,7 @@ class RollingQueueService:
         2. Terminal/actioned statuses (REVIEWED, APPLIED, REJECTED, WITHDRAWN, COMPLETED) are excluded.
         3. Recommendation must not be SKIP.
         4. Priority tier must not be DISQUALIFIED.
-        5. Opportunity score must meet or exceed the minimum threshold (55.0).
+        5. Opportunity score must meet or exceed the minimum threshold (65.0).
         """
         if opportunity.status in INELIGIBLE_TERMINAL_STATUSES:
             return False
@@ -89,7 +89,7 @@ class RollingQueueService:
             return False
         if opportunity.recommendation == Recommendation.SKIP:
             return False
-        if opportunity.priority == PriorityTier.DISQUALIFIED:
+        if opportunity.priority in (PriorityTier.DISQUALIFIED, PriorityTier.LOW):
             return False
         if opportunity.opportunity_score < MIN_ELIGIBLE_SCORE:
             return False

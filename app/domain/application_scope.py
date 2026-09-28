@@ -177,6 +177,8 @@ class ApplicationScope:
                 "Sales Manager",
                 "Corporate Counsel",
                 "Sales Operations",
+                "Accountant",
+                "Sales Executive",
             ),
             daily_opportunity_target=10,
             minimum_match_score=70.0,

@@ -10,14 +10,18 @@ from app.domain.source_adapter import SourceAdapterConfig, SourceAdapterResult
 
 class CompanyCareersSourceAdapter:
     """
-    Adapter for company career pages and ATS-hosted career portals (e.g. Greenhouse, Lever, Ashby, Workday).
+    Adapter for company career pages and ATS-hosted career portals
+    (e.g. Greenhouse, Lever, Ashby, Workday).
+
     Deterministic, operates via injected providers without live network I/O.
     """
 
     def __init__(
         self,
         config: SourceAdapterConfig | None = None,
-        records_provider: Callable[[], Sequence[Mapping[str, Any]]] | Sequence[Mapping[str, Any]] | None = None,
+        records_provider: Callable[[], Sequence[Mapping[str, Any]]]
+        | Sequence[Mapping[str, Any]]
+        | None = None,
         connector: Any | None = None,
     ) -> None:
         self._config = config or SourceAdapterConfig(
@@ -46,7 +50,11 @@ class CompanyCareersSourceAdapter:
         limit: int | None = None,
         cursor: str | None = None,
     ) -> Sequence[SourceOpportunityPayload]:
-        result = self.fetch_with_result(since=since, limit=limit, cursor=cursor)
+        result = self.fetch_with_result(
+            since=since,
+            limit=limit,
+            cursor=cursor,
+        )
         return list(result.payloads)
 
     def fetch_with_result(
@@ -72,7 +80,11 @@ class CompanyCareersSourceAdapter:
 
         if self._connector is not None:
             try:
-                conn_res = self._connector.fetch_raw(since=since, cursor=cursor, limit=limit)
+                conn_res = self._connector.fetch_raw(
+                    since=since,
+                    cursor=cursor,
+                    limit=limit,
+                )
                 raw_records = conn_res.raw_records
                 next_cursor = conn_res.next_cursor
             except Exception as exc:
@@ -85,6 +97,7 @@ class CompanyCareersSourceAdapter:
                     cursor=cursor,
                     errors=(f"Connector failed: {exc}",),
                 )
+
         elif callable(self._provider):
             try:
                 raw_records = self._provider()
@@ -98,6 +111,7 @@ class CompanyCareersSourceAdapter:
                     cursor=cursor,
                     errors=(f"Careers provider failed: {exc}",),
                 )
+
         elif self._provider is not None:
             raw_records = self._provider
 
@@ -107,41 +121,99 @@ class CompanyCareersSourceAdapter:
         for idx, rec in enumerate(raw_records):
             try:
                 if not isinstance(rec, Mapping):
-                    errors.append(f"Record #{idx}: Invalid record type {type(rec)}")
+                    errors.append(
+                        f"Record #{idx}: Invalid record type {type(rec)}"
+                    )
                     continue
 
-                content = rec.get("content") or rec.get("description") or rec.get("body") or rec.get("raw_payload") or rec
-                external_id = rec.get("id") or rec.get("job_id") or rec.get("external_id")
-                url = rec.get("url") or rec.get("job_url") or rec.get("source_url")
+                content = (
+                    rec.get("content")
+                    or rec.get("description")
+                    or rec.get("body")
+                    or rec.get("raw_payload")
+                    or rec
+                )
+
+                external_id = (
+                    rec.get("id")
+                    or rec.get("job_id")
+                    or rec.get("external_id")
+                )
+
+                url = (
+                    rec.get("url")
+                    or rec.get("job_url")
+                    or rec.get("source_url")
+                )
+
                 retrieved = rec.get("retrieved_at") or now
 
                 metadata_dict = dict(rec.get("metadata", {}))
-                for meta_key in ("title", "job_title", "company", "company_name", "location", "department", "employment_type"):
+
+                for meta_key in (
+                    "title",
+                    "job_title",
+                    "company",
+                    "company_name",
+                    "location",
+                    "department",
+                    "employment_type",
+                ):
                     if meta_key in rec and meta_key not in metadata_dict:
                         metadata_dict[meta_key] = rec[meta_key]
 
-                raw_data = rec if isinstance(rec, Mapping) and ("title" in rec or "job_title" in rec) else content
+                raw_data = (
+                    rec
+                    if "title" in rec or "job_title" in rec
+                    else content
+                )
+
                 payload = SourceOpportunityPayload(
                     source_type=self.source_type,
                     source_name=self.source_name,
                     raw_payload=raw_data,
                     source_url=str(url).strip() if url else None,
-                    external_id=str(external_id).strip() if external_id else None,
+                    external_id=(
+                        str(external_id).strip()
+                        if external_id
+                        else None
+                    ),
                     retrieved_at=retrieved,
-                    source_metadata=tuple((str(k), v) for k, v in metadata_dict.items()),
+                    source_metadata=tuple(
+                        (str(k), v)
+                        for k, v in metadata_dict.items()
+                    ),
                 )
 
                 if since and payload.retrieved_at < since:
                     continue
 
                 payloads.append(payload)
-            except Exception as exc:
-                errors.append(f"Record #{idx}: Mapping error: {exc}")
 
-        if limit is not None and limit >= 0:
+            except Exception as exc:
+                errors.append(
+                    f"Record #{idx}: Mapping error: {exc}"
+                )
+
+        # Only provider-backed adapters apply the local `limit`.
+        # Connector-backed adapters receive the connector's complete
+        # returned batch and must not truncate it here.
+        if (
+            self._connector is None
+            and limit is not None
+            and limit >= 0
+        ):
             payloads = payloads[:limit]
 
-        status = IntakeStatus.SUCCESS if payloads else (IntakeStatus.PARTIAL if errors else IntakeStatus.SUCCESS)
+        status = (
+            IntakeStatus.SUCCESS
+            if payloads
+            else (
+                IntakeStatus.PARTIAL
+                if errors
+                else IntakeStatus.SUCCESS
+            )
+        )
 
         return SourceAdapterResult(
             source_name=self.source_name,

@@ -8,7 +8,7 @@ from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Query, status
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from app.domain.adaptive_intelligence import (
     AdaptiveOpportunityAssessment,
@@ -48,6 +48,23 @@ from app.services.document_persistence_service import (
 from app.services.historical_intelligence_provider import (
     DeterministicHistoricalIntelligenceProvider,
 )
+from app.domain.candidate_suitability import (
+    CandidateSuitabilityAssessmentRecord,
+    compute_job_input_fingerprint,
+    resolve_job_company,
+    resolve_job_title,
+)
+from app.domain.human_review import (
+    HumanDecision,
+    HumanDecisionSubStatus,
+    HumanOpportunityReview,
+    validate_decision_sub_status,
+)
+from app.domain.candidate_profile import get_verified_candidate_profile_v1_2
+from app.domain.tailoring_synthesis import TailoringSynthesisInput
+from app.services.tailoring_synthesis_service import TailoringGatingError, TailoringSynthesisService
+from app.repositories.candidate_suitability_repository import CandidateSuitabilityRepository
+from app.repositories.human_review_repository import HumanOpportunityReviewRepository
 from app.services.historical_outcome_service import HistoricalOutcomeService
 from app.services.job_evidence_extractor import JobEvidenceExtractor
 from app.services.opportunity_persistence_service import (
@@ -94,6 +111,16 @@ def get_historical_outcome_service() -> HistoricalOutcomeService:
 def get_adaptive_prioritizer() -> AdaptiveOpportunityPrioritizer:
     """Dependency provider for AdaptiveOpportunityPrioritizer."""
     return adaptive_prioritizer
+
+
+def get_candidate_suitability_repository() -> CandidateSuitabilityRepository:
+    """Dependency provider for CandidateSuitabilityRepository."""
+    return CandidateSuitabilityRepository()
+
+
+def get_human_review_repository() -> HumanOpportunityReviewRepository:
+    """Dependency provider for HumanOpportunityReviewRepository."""
+    return HumanOpportunityReviewRepository()
 
 
 def get_application_submission_service(
@@ -1022,9 +1049,60 @@ def tailor_opportunity_application(
     )
 
 
-# --- Stage 14E.16 Controlled Queue Dry-Run Endpoint ---
+# --- Stage 14E.16 Controlled Queue & Phase 4B.2 Enriched Queue Endpoints ---
+class StageAQueueProjection(BaseModel):
+    recommendation: str
+    opportunity_score: float
+    priority: str
+    recommendation_confidence: float
+    status: str
+
+
+class StageBDimensionProjection(BaseModel):
+    dimension: str
+    score: float
+    weight: float
+    evidence_state: str
+    summary: str
+
+
+class StageBQueueProjection(BaseModel):
+    id: UUID
+    recommendation: str
+    suitability_score: float
+    confidence: float
+    candidate_profile_version: str
+    evaluator_version: str
+    job_input_fingerprint: str
+    is_stale: bool = False
+    stale_reason: str | None = None
+    badges: list[str] = []
+    critical_blockers: list[str] = []
+    review_reasons: list[str] = []
+    positive_highlights: list[str] = []
+    summary: str = ""
+    assessed_at: datetime
+    dimensions: list[StageBDimensionProjection] = []
+
+
+class HumanReviewQueueProjection(BaseModel):
+    decision: str | None = None
+    state: str = "UNREVIEWED"
+    sub_status: str | None = None
+    decision_reason: str | None = None
+    notes: str | None = None
+    reviewer_identity: str | None = None
+    decided_at: datetime | None = None
+
+
+class EnrichedOpportunityQueueItemResponse(OpportunityResponse):
+    stage_a: StageAQueueProjection
+    stage_b: StageBQueueProjection | None = None
+    human_review: HumanReviewQueueProjection
+
+
 class RollingQueueListResponse(BaseModel):
-    queue: list[OpportunityResponse]
+    queue: list[EnrichedOpportunityQueueItemResponse]
     total_count: int
     capacity: int = 25
     evaluated_at: datetime
@@ -1052,59 +1130,217 @@ class ControlledQueueDryRunResponse(BaseModel):
 def get_live_rolling_queue(
     opp_repo: OpportunityRepository = Depends(get_opportunity_repository),
     opp_service: OpportunityPersistenceService = Depends(get_opportunity_persistence_service),
+    suitability_repo: CandidateSuitabilityRepository = Depends(get_candidate_suitability_repository),
+    human_review_repo: HumanOpportunityReviewRepository = Depends(get_human_review_repository),
 ):
     """
     Retrieve the current live deterministic Rolling Top-25 Opportunity Queue.
     Enforces deterministic priority ranking, minimum score thresholds, and max capacity of 25.
+    Enriches each queued item with authoritative Stage A, Stage B, and Human Review projections.
     """
     from app.services.rolling_queue_coordinator import RollingQueueCoordinator
     coordinator = RollingQueueCoordinator(opportunity_repository=opp_repo)
     summary = coordinator.reconcile_and_update_queue(dry_run=True)
 
-    items: list[OpportunityResponse] = []
-    for opp in summary.selected_opportunities:
-        try:
-            detail = opp_service.get_opportunity(opp.id)
-            if detail is not None:
-                resp = _to_opportunity_response(detail)
-                resp.queue_position = opp.queue_position
-                items.append(resp)
-            else:
-                items.append(
-                    OpportunityResponse(
-                        id=opp.id,
-                        source_document_id=opp.source_document_id,
-                        status=opp.status.value,
-                        recommendation=opp.recommendation.value,
-                        opportunity_score=opp.opportunity_score,
-                        priority=opp.priority.value,
-                        recommendation_confidence=opp.recommendation_confidence,
-                        evaluated_at=opp.evaluated_at,
-                        selected_at=opp.selected_at,
-                        queue_position=opp.queue_position,
-                        created_at=opp.created_at,
-                        updated_at=opp.updated_at,
-                        supporting_evidence_ids=list(getattr(opp, "supporting_evidence_ids", [])),
-                    )
-                )
-        except Exception:
-            items.append(
-                OpportunityResponse(
-                    id=opp.id,
-                    source_document_id=opp.source_document_id,
-                    status=opp.status.value,
-                    recommendation=opp.recommendation.value,
-                    opportunity_score=opp.opportunity_score,
-                    priority=opp.priority.value,
-                    recommendation_confidence=opp.recommendation_confidence,
-                    evaluated_at=opp.evaluated_at,
-                    selected_at=opp.selected_at,
-                    queue_position=opp.queue_position,
-                    created_at=opp.created_at,
-                    updated_at=opp.updated_at,
-                    supporting_evidence_ids=list(getattr(opp, "supporting_evidence_ids", [])),
-                )
+    # 1. Batch prefetch Stage B assessments if client available
+    assessments_by_opp: dict[str, Any] = {}
+    try:
+        opp_ids_str = [str(o.id) for o in summary.selected_opportunities]
+        if opp_ids_str and hasattr(suitability_repo, "_client") and suitability_repo._client is not None:
+            res = (
+                suitability_repo._client.table("candidate_suitability_assessments")
+                .select("*")
+                .in_("opportunity_id", opp_ids_str)
+                .order("assessed_at", desc=True)
+                .order("id", desc=True)
+                .execute()
             )
+            if res.data:
+                for row in res.data:
+                    record = suitability_repo._row_to_entity(row)
+                    k = str(record.opportunity_id)
+                    if k not in assessments_by_opp:
+                        assessments_by_opp[k] = record
+    except Exception:
+        pass
+
+    # 2. Batch prefetch human reviews if client available
+    reviews_by_opp: dict[str, Any] = {}
+    try:
+        opp_ids_str = [str(o.id) for o in summary.selected_opportunities]
+        if opp_ids_str and hasattr(human_review_repo, "_client") and human_review_repo._client is not None:
+            res = (
+                human_review_repo._client.table("human_opportunity_reviews")
+                .select("*")
+                .in_("opportunity_id", opp_ids_str)
+                .order("decided_at", desc=True)
+                .order("id", desc=True)
+                .execute()
+            )
+            if res.data:
+                for row in res.data:
+                    rev_record = human_review_repo._row_to_entity(row)
+                    k = str(rev_record.opportunity_id)
+                    if k not in reviews_by_opp:
+                        reviews_by_opp[k] = rev_record
+    except Exception:
+        pass
+
+    items: list[EnrichedOpportunityQueueItemResponse] = []
+    for opp in summary.selected_opportunities:
+        opp_key = str(opp.id)
+
+        # Retrieve detail for metadata
+        detail = None
+        try:
+            if hasattr(opp_service, "get_opportunity_by_id"):
+                detail = opp_service.get_opportunity_by_id(opp.id)
+            elif hasattr(opp_service, "get_opportunity"):
+                detail = opp_service.get_opportunity(opp.id)
+        except Exception:
+            pass
+
+        job_title = detail.job_title if detail is not None else getattr(opp, "job_title", None)
+        company = detail.company if detail is not None else getattr(opp, "company", None)
+        supporting_evidence_ids = (
+            list(detail.supporting_evidence_ids)
+            if detail is not None
+            else list(getattr(opp, "supporting_evidence_ids", []))
+        )
+
+        # Stage A Projection
+        stage_a_proj = StageAQueueProjection(
+            recommendation=opp.recommendation.value,
+            opportunity_score=opp.opportunity_score,
+            priority=opp.priority.value,
+            recommendation_confidence=opp.recommendation_confidence,
+            status=opp.status.value,
+        )
+
+        # Stage B Projection
+        stage_b_proj = None
+        assessment = assessments_by_opp.get(opp_key)
+        if assessment is None:
+            try:
+                assessment = suitability_repo.get_current_assessment(opp.id)
+            except Exception:
+                assessment = None
+
+        if assessment is not None:
+            is_stale = getattr(assessment, "is_stale", False)
+            stale_reason = getattr(assessment, "stale_reason", None)
+            if hasattr(opp_service, "_evidence_repo") and hasattr(opp_service._evidence_repo, "_client"):
+                try:
+                    raw_doc_res = (
+                        opp_service._evidence_repo._client.table("raw_documents")
+                        .select("raw_content, source_url")
+                        .eq("id", str(opp.source_document_id))
+                        .limit(1)
+                        .execute()
+                    )
+                    if raw_doc_res.data and len(raw_doc_res.data) > 0:
+                        content = raw_doc_res.data[0].get("raw_content") or ""
+                        src_url = raw_doc_res.data[0].get("source_url") or ""
+                        job_title = resolve_job_title(content, src_url, job_title)
+                        company = resolve_job_company(content, src_url, company)
+                        if not is_stale:
+                            current_fp = compute_job_input_fingerprint(job_title, company, content)
+                            if current_fp != assessment.job_input_fingerprint:
+                                is_stale = True
+                                stale_reason = "JOB_CONTENT_CHANGED"
+                except Exception:
+                    pass
+
+            if is_stale and stale_reason is None:
+                stale_reason = "JOB_CONTENT_CHANGED"
+
+            dims = [
+                StageBDimensionProjection(
+                    dimension=(
+                        getattr(d, "dimension_code", None)
+                        or getattr(d, "dimension_name", None)
+                        or (d.dimension.value if hasattr(d, "dimension") and hasattr(d.dimension, "value") else str(getattr(d, "dimension", "unknown")))
+                    ),
+                    score=d.score,
+                    weight=d.weight,
+                    evidence_state=d.evidence_state.value if hasattr(d.evidence_state, "value") else str(d.evidence_state),
+                    summary=d.summary,
+                )
+                for d in getattr(assessment, "dimensions", ())
+            ]
+
+            stage_b_proj = StageBQueueProjection(
+                id=assessment.id,
+                recommendation=assessment.recommendation.value if hasattr(assessment.recommendation, "value") else str(assessment.recommendation),
+                suitability_score=assessment.suitability_score,
+                confidence=assessment.confidence,
+                candidate_profile_version=assessment.candidate_profile_version,
+                evaluator_version=assessment.evaluator_version,
+                job_input_fingerprint=assessment.job_input_fingerprint,
+                is_stale=is_stale,
+                stale_reason=stale_reason,
+                badges=list(getattr(assessment, "badges", ())),
+                critical_blockers=list(getattr(assessment, "critical_blockers", ())),
+                review_reasons=list(getattr(assessment, "review_reasons", ())),
+                positive_highlights=list(getattr(assessment, "positive_highlights", ())),
+                summary=assessment.summary,
+                assessed_at=assessment.assessed_at,
+                dimensions=dims,
+            )
+
+        # Human Review Projection
+        curr_rev = reviews_by_opp.get(opp_key)
+        if curr_rev is None:
+            try:
+                curr_rev = human_review_repo.get_current_decision(opp.id)
+            except Exception:
+                curr_rev = None
+
+        if curr_rev is not None:
+            if curr_rev.decision == HumanDecision.YES:
+                rev_state = "APPROVED_FOR_TAILORING"
+            elif curr_rev.decision == HumanDecision.NO:
+                rev_state = "DISQUALIFIED"
+            else:
+                rev_state = "MAYBE"
+
+            human_review_proj = HumanReviewQueueProjection(
+                decision=curr_rev.decision.value,
+                state=rev_state,
+                sub_status=curr_rev.sub_status.value,
+                decision_reason=curr_rev.decision_reason,
+                notes=curr_rev.notes,
+                reviewer_identity=curr_rev.reviewer_identity,
+                decided_at=curr_rev.decided_at,
+            )
+        else:
+            human_review_proj = HumanReviewQueueProjection(
+                decision=None,
+                state="UNREVIEWED",
+            )
+
+        items.append(
+            EnrichedOpportunityQueueItemResponse(
+                id=opp.id,
+                source_document_id=opp.source_document_id,
+                status=opp.status.value,
+                recommendation=opp.recommendation.value,
+                opportunity_score=opp.opportunity_score,
+                priority=opp.priority.value,
+                recommendation_confidence=opp.recommendation_confidence,
+                evaluated_at=opp.evaluated_at,
+                selected_at=opp.selected_at,
+                queue_position=opp.queue_position,
+                created_at=opp.created_at,
+                updated_at=opp.updated_at,
+                job_title=job_title,
+                company=company,
+                supporting_evidence_ids=supporting_evidence_ids,
+                stage_a=stage_a_proj,
+                stage_b=stage_b_proj,
+                human_review=human_review_proj,
+            )
+        )
 
     return RollingQueueListResponse(
         queue=items,
@@ -1140,6 +1376,521 @@ def run_queue_dry_run_endpoint(
         displaced_count=summary.displaced_count,
         ceiling_violations=0,
         result="PASS",
+    )
+
+
+# --- Phase 4B.2 Human Opportunity Review Endpoints ---
+
+class HumanReviewCreateRequest(BaseModel):
+    decision: str
+    sub_status: str
+    decision_reason: str = ""
+    notes: str = ""
+    reviewer_identity: str = "operator"
+
+    model_config = ConfigDict(extra="forbid")
+
+
+class HumanReviewItemResponse(BaseModel):
+    id: UUID
+    opportunity_id: UUID
+    decision: str
+    sub_status: str
+    decision_reason: str
+    notes: str
+    reviewer_identity: str
+    stage_a_recommendation_snapshot: str
+    stage_a_score_snapshot: float
+    stage_b_recommendation_snapshot: str
+    stage_b_suitability_score_snapshot: float
+    candidate_profile_version: str
+    evaluator_version: str
+    job_input_fingerprint: str
+    decided_at: datetime
+    created_at: datetime
+
+
+class HumanReviewHistoryResponse(BaseModel):
+    opportunity_id: UUID
+    current_decision: HumanReviewItemResponse | None = None
+    history: list[HumanReviewItemResponse] = []
+    total_events: int = 0
+
+
+def _to_human_review_item_response(record: HumanOpportunityReview) -> HumanReviewItemResponse:
+    return HumanReviewItemResponse(
+        id=record.id,
+        opportunity_id=record.opportunity_id,
+        decision=record.decision.value,
+        sub_status=record.sub_status.value,
+        decision_reason=record.decision_reason,
+        notes=record.notes,
+        reviewer_identity=record.reviewer_identity,
+        stage_a_recommendation_snapshot=record.stage_a_recommendation_snapshot,
+        stage_a_score_snapshot=record.stage_a_score_snapshot,
+        stage_b_recommendation_snapshot=record.stage_b_recommendation_snapshot,
+        stage_b_suitability_score_snapshot=record.stage_b_suitability_score_snapshot,
+        candidate_profile_version=record.candidate_profile_version,
+        evaluator_version=record.evaluator_version,
+        job_input_fingerprint=record.job_input_fingerprint,
+        decided_at=record.decided_at,
+        created_at=record.created_at,
+    )
+
+
+@app.post(
+    "/api/v1/opportunities/{opportunity_id}/reviews",
+    response_model=HumanReviewItemResponse,
+    status_code=status.HTTP_201_CREATED,
+    tags=["Human Review"],
+)
+def record_human_review_decision(
+    opportunity_id: UUID,
+    request: HumanReviewCreateRequest,
+    opp_repo: OpportunityRepository = Depends(get_opportunity_repository),
+    opp_service: OpportunityPersistenceService = Depends(get_opportunity_persistence_service),
+    suitability_repo: CandidateSuitabilityRepository = Depends(get_candidate_suitability_repository),
+    human_review_repo: HumanOpportunityReviewRepository = Depends(get_human_review_repository),
+):
+    """
+    Record an immutable, append-only human review decision (YES, MAYBE, NO) for an opportunity.
+    Server constructs authoritative Stage A and Stage B snapshots from persisted evaluation state.
+    Clients cannot fabricate or override system evaluation scores or recommendations.
+    """
+    # 1. Opportunity existence check
+    opp = opp_repo.get_by_id(opportunity_id)
+    if opp is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Opportunity '{opportunity_id}' not found.",
+        )
+
+    # 2. Decision validation
+    try:
+        decision_enum = HumanDecision(request.decision.lower())
+    except (ValueError, AttributeError):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Invalid human decision '{request.decision}'. Allowed decisions: {', '.join(d.value for d in HumanDecision)}.",
+        )
+
+    # 3. Sub-status validation
+    try:
+        sub_status_enum = HumanDecisionSubStatus(request.sub_status.lower())
+    except (ValueError, AttributeError):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Invalid sub_status '{request.sub_status}'. Allowed sub-statuses: {', '.join(s.value for s in HumanDecisionSubStatus)}.",
+        )
+
+    # 4. Decision + Sub-status compatibility validation
+    try:
+        validate_decision_sub_status(decision_enum, sub_status_enum)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        )
+
+    # 5. Authoritative Stage B assessment retrieval
+    stage_b_record = suitability_repo.get_current_assessment(opportunity_id)
+    if stage_b_record is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Cannot record human review: Stage B suitability assessment is missing for opportunity '{opportunity_id}'.",
+        )
+
+    # 6. Staleness check: verify Stage B assessment is not stale
+    if getattr(stage_b_record, "is_stale", False):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Cannot record human review: Stage B suitability assessment is stale for opportunity '{opportunity_id}'. Re-evaluation required.",
+        )
+
+    # If document content is available, verify fingerprint match
+    try:
+        detail = (
+            opp_service.get_opportunity_by_id(opportunity_id)
+            if hasattr(opp_service, "get_opportunity_by_id")
+            else opp_service.get_opportunity(opportunity_id)
+        )
+        job_title = detail.job_title if detail is not None else getattr(opp, "job_title", "")
+        company = detail.company if detail is not None else getattr(opp, "company", "")
+        if hasattr(opp_service, "_evidence_repo") and hasattr(opp_service._evidence_repo, "_client"):
+            raw_doc_res = (
+                opp_service._evidence_repo._client.table("raw_documents")
+                .select("raw_content, source_url")
+                .eq("id", str(opp.source_document_id))
+                .limit(1)
+                .execute()
+            )
+            if raw_doc_res.data and len(raw_doc_res.data) > 0:
+                content = raw_doc_res.data[0].get("raw_content") or ""
+                src_url = raw_doc_res.data[0].get("source_url") or ""
+                eff_title = resolve_job_title(content, src_url, job_title)
+                eff_company = resolve_job_company(content, src_url, company)
+                computed_fp = compute_job_input_fingerprint(eff_title, eff_company, content)
+                if computed_fp != stage_b_record.job_input_fingerprint:
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                        detail=f"Cannot record human review: Stage B suitability assessment is stale for opportunity '{opportunity_id}' (job content changed). Re-evaluation required.",
+                    )
+    except HTTPException:
+        raise
+    except Exception:
+        pass
+
+    # 7. Construct immutable HumanOpportunityReview with authoritative snapshots
+    try:
+        review = HumanOpportunityReview(
+            opportunity_id=opp.id,
+            decision=decision_enum,
+            sub_status=sub_status_enum,
+            decision_reason=request.decision_reason,
+            notes=request.notes,
+            reviewer_identity=request.reviewer_identity.strip() or "operator",
+            stage_a_recommendation_snapshot=opp.recommendation.value,
+            stage_a_score_snapshot=float(opp.opportunity_score),
+            stage_b_recommendation_snapshot=stage_b_record.recommendation.value,
+            stage_b_suitability_score_snapshot=float(stage_b_record.suitability_score),
+            candidate_profile_version=stage_b_record.candidate_profile_version,
+            evaluator_version=stage_b_record.evaluator_version,
+            job_input_fingerprint=stage_b_record.job_input_fingerprint,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Invalid review parameters: {exc}",
+        )
+
+    # 8. Record in append-only ledger via repository
+    try:
+        saved_record = human_review_repo.record_decision(review)
+    except RepositoryError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to record human review: {exc}",
+        )
+
+    return _to_human_review_item_response(saved_record)
+
+
+@app.get(
+    "/api/v1/opportunities/{opportunity_id}/reviews",
+    response_model=HumanReviewHistoryResponse,
+    tags=["Human Review"],
+)
+def get_human_review_history(
+    opportunity_id: UUID,
+    opp_repo: OpportunityRepository = Depends(get_opportunity_repository),
+    human_review_repo: HumanOpportunityReviewRepository = Depends(get_human_review_repository),
+):
+    """
+    Retrieve current human review decision and complete chronological decision history
+    for an opportunity.
+    """
+    opp = opp_repo.get_by_id(opportunity_id)
+    if opp is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Opportunity '{opportunity_id}' not found.",
+        )
+
+    try:
+        current = human_review_repo.get_current_decision(opportunity_id)
+        history = human_review_repo.get_decision_history(opportunity_id)
+    except RepositoryError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to retrieve human review history: {exc}",
+        )
+
+    current_resp = _to_human_review_item_response(current) if current is not None else None
+    history_resp = [_to_human_review_item_response(item) for item in history]
+
+    return HumanReviewHistoryResponse(
+        opportunity_id=opp.id,
+        current_decision=current_resp,
+        history=history_resp,
+        total_events=len(history_resp),
+    )
+
+
+# --- Phase 4D Read-Only Tailoring Preparation DTOs & Endpoint ---
+
+class GroundedBulletDto(BaseModel):
+    bullet_text: str
+    target_capability: str
+    job_requirement_cited: str
+    job_evidence_id: UUID | None = None
+    evidence_state: str
+    safety_rationale: str
+
+
+class TraceabilityLinkDto(BaseModel):
+    job_requirement: str
+    job_evidence_supporting_text: str
+    candidate_fact_source: str
+    match_classification: str
+    allowed_claim: str
+    disallowed_claim: str
+
+
+class CoverLetterThemesDto(BaseModel):
+    salutation: str
+    opening: str
+    alignment_themes: list[str]
+    closing: str
+
+
+class TailoringPreparationSynthesisResponse(BaseModel):
+    synthesis_id: UUID
+    opportunity_id: UUID
+    candidate_profile_version: str
+    evaluator_version: str
+    synthesis_version: str
+    job_input_fingerprint: str
+    synthesized_at: datetime
+    confidence_score: float
+    target_role_archetype: str
+    tailored_headline: str
+    positioning_pitch: str
+    professional_summary: str
+    grounded_bullets: list[GroundedBulletDto]
+    demonstrated_skills: list[str]
+    learnable_tool_gaps: list[str]
+    transferable_competencies: list[str]
+    hard_blockers: list[str]
+    credential_considerations: list[str]
+    explicit_unknowns: list[str]
+    prohibited_claims: list[str]
+    talking_points: list[str]
+    likely_interview_questions: list[str]
+    candidate_questions_for_employer: list[str]
+    cover_letter_themes: CoverLetterThemesDto
+    traceability_matrix: list[TraceabilityLinkDto]
+
+
+@app.get(
+    "/api/v1/opportunities/{opportunity_id}/tailoring-synthesis",
+    response_model=TailoringPreparationSynthesisResponse,
+    tags=["Tailoring Preparation"],
+)
+def get_tailoring_preparation_synthesis(
+    opportunity_id: UUID,
+    opp_repo: OpportunityRepository = Depends(get_opportunity_repository),
+    opp_service: OpportunityPersistenceService = Depends(get_opportunity_persistence_service),
+    suitability_repo: CandidateSuitabilityRepository = Depends(get_candidate_suitability_repository),
+    human_review_repo: HumanOpportunityReviewRepository = Depends(get_human_review_repository),
+):
+    """
+    Generate an evidence-grounded, anti-hallucinatory read-only tailoring synthesis
+    for an approved opportunity with an authoritative Human YES decision.
+    Pure read/synthesis with ZERO database mutations.
+    """
+    # 1. Load Opportunity
+    opp = opp_repo.get_by_id(opportunity_id)
+    if opp is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Opportunity '{opportunity_id}' not found.",
+        )
+
+    # 2. Stage A check
+    if opp.recommendation not in (Recommendation.APPLY, Recommendation.REVIEW):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Tailoring preparation not authorized: Stage A recommendation is {opp.recommendation.value}, must be APPLY or REVIEW.",
+        )
+
+    # 3. Load latest Human Review
+    current_review = human_review_repo.get_current_decision(opportunity_id)
+    if current_review is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Tailoring preparation not authorized: Opportunity '{opportunity_id}' is UNREVIEWED. Explicit Human YES required.",
+        )
+    if current_review.decision != HumanDecision.YES:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Tailoring preparation not authorized: Current Human Decision is {current_review.decision.value.upper()}. Explicit Human YES required.",
+        )
+    if current_review.sub_status != HumanDecisionSubStatus.READY_FOR_TAILORING:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Tailoring preparation not authorized: Sub-status is {current_review.sub_status.value}, requires READY_FOR_TAILORING.",
+        )
+
+    # 4. Load Stage B assessment
+    stage_b_record = suitability_repo.get_current_assessment(opportunity_id)
+    if stage_b_record is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Tailoring preparation requires an authoritative Stage B assessment for opportunity '{opportunity_id}'.",
+        )
+
+    # 5. Check Stage B staleness
+    if getattr(stage_b_record, "is_stale", False):
+        stale_reason = getattr(stage_b_record, "stale_reason", "JOB_CONTENT_CHANGED")
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Cannot synthesize tailoring: Stage B suitability assessment is stale ({stale_reason}). Re-evaluation required.",
+        )
+
+    # 6. Extract job detail and raw content for fingerprint check
+    detail = None
+    evidence_items = []
+    raw_content = ""
+    try:
+        if hasattr(opp_service, "get_opportunity_by_id"):
+            detail = opp_service.get_opportunity_by_id(opportunity_id)
+        elif hasattr(opp_service, "get_opportunity"):
+            detail = opp_service.get_opportunity(opportunity_id)
+    except Exception:
+        detail = None
+
+    job_title = detail.job_title if detail is not None else getattr(opp, "job_title", "")
+    company = detail.company if detail is not None else getattr(opp, "company", "")
+
+    source_url = ""
+    if hasattr(opp_service, "_evidence_repo") and hasattr(opp_service._evidence_repo, "_client") and opp_service._evidence_repo._client is not None:
+        try:
+            raw_doc_res = (
+                opp_service._evidence_repo._client.table("raw_documents")
+                .select("raw_content, source_url")
+                .eq("id", str(opp.source_document_id))
+                .limit(1)
+                .execute()
+            )
+            if raw_doc_res.data and len(raw_doc_res.data) > 0:
+                raw_content = raw_doc_res.data[0].get("raw_content") or ""
+                source_url = raw_doc_res.data[0].get("source_url") or ""
+        except Exception:
+            pass
+
+        try:
+            ev_res = (
+                opp_service._evidence_repo._client.table("evidence")
+                .select("*")
+                .eq("source_document_id", str(opp.source_document_id))
+                .execute()
+            )
+            if ev_res.data:
+                for row in ev_res.data:
+                    evidence_items.append(opp_service._evidence_repo._row_to_entity(row))
+        except Exception:
+            pass
+
+    # Resolve authoritative title and company
+    job_title = resolve_job_title(raw_content, source_url, job_title)
+    company = resolve_job_company(raw_content, source_url, company)
+
+    # Check fingerprint if raw_content available
+    if raw_content:
+        computed_fp = compute_job_input_fingerprint(job_title, company, raw_content)
+        if stage_b_record.job_input_fingerprint and computed_fp != stage_b_record.job_input_fingerprint:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Cannot synthesize tailoring: Job description fingerprint changed. Re-evaluation required.",
+            )
+    else:
+        computed_fp = stage_b_record.job_input_fingerprint
+
+    # 7. Construct synthesis input & invoke service
+    synthesis_service = TailoringSynthesisService()
+    profile = synthesis_service.profile
+
+    try:
+        synthesis_service.validate_gating_preconditions(
+            opportunity=opp,
+            stage_b_assessment=stage_b_record,
+            latest_human_review=current_review,
+            job_input_fingerprint=computed_fp,
+        )
+        synthesis_input = TailoringSynthesisInput(
+            opportunity_id=opp.id,
+            job_title=job_title or "Target Role",
+            company_name=company or "Target Company",
+            source_document_id=opp.source_document_id,
+            raw_job_description=raw_content,
+            job_input_fingerprint=computed_fp,
+            evidence_items=tuple(evidence_items),
+            stage_a_recommendation=opp.recommendation.value,
+            stage_a_score=float(opp.opportunity_score),
+            stage_b_assessment=stage_b_record,
+            human_review_event=current_review,
+            candidate_profile=profile,
+        )
+        synthesis = synthesis_service.synthesize(synthesis_input)
+    except TailoringGatingError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Tailoring synthesis error: {exc}",
+        )
+
+    # 8. Transform to Response DTO
+    bullet_dtos = [
+        GroundedBulletDto(
+            bullet_text=b.bullet_text,
+            target_capability=b.target_capability,
+            job_requirement_cited=b.job_requirement_cited,
+            job_evidence_id=b.job_evidence_id,
+            evidence_state=b.evidence_state.value if hasattr(b.evidence_state, "value") else str(b.evidence_state),
+            safety_rationale=b.safety_rationale,
+        )
+        for b in synthesis.grounded_bullets
+    ]
+
+    traceability_dtos = [
+        TraceabilityLinkDto(
+            job_requirement=t.job_requirement,
+            job_evidence_supporting_text=t.job_evidence_supporting_text,
+            candidate_fact_source=t.candidate_fact_source,
+            match_classification=t.match_classification.value if hasattr(t.match_classification, "value") else str(t.match_classification),
+            allowed_claim=t.allowed_claim,
+            disallowed_claim=t.disallowed_claim,
+        )
+        for t in synthesis.traceability_matrix
+    ]
+
+    cover_letter_dto = CoverLetterThemesDto(
+        salutation=synthesis.cover_letter_themes.salutation,
+        opening=synthesis.cover_letter_themes.opening,
+        alignment_themes=list(synthesis.cover_letter_themes.alignment_themes),
+        closing=synthesis.cover_letter_themes.closing,
+    )
+
+    return TailoringPreparationSynthesisResponse(
+        synthesis_id=synthesis.synthesis_id,
+        opportunity_id=synthesis.opportunity_id,
+        candidate_profile_version=synthesis.candidate_profile_version,
+        evaluator_version=synthesis.evaluator_version,
+        synthesis_version=synthesis.synthesis_version,
+        job_input_fingerprint=synthesis.job_input_fingerprint,
+        synthesized_at=synthesis.synthesized_at,
+        confidence_score=synthesis.confidence_score,
+        target_role_archetype=synthesis.target_role_archetype,
+        tailored_headline=synthesis.tailored_headline,
+        positioning_pitch=synthesis.positioning_pitch,
+        professional_summary=synthesis.professional_summary,
+        grounded_bullets=bullet_dtos,
+        demonstrated_skills=list(synthesis.demonstrated_skills),
+        learnable_tool_gaps=list(synthesis.learnable_tool_gaps),
+        transferable_competencies=list(synthesis.transferable_competencies),
+        hard_blockers=list(synthesis.hard_blockers),
+        credential_considerations=list(synthesis.credential_considerations),
+        explicit_unknowns=list(synthesis.explicit_unknowns),
+        prohibited_claims=list(synthesis.prohibited_claims),
+        talking_points=list(synthesis.talking_points),
+        likely_interview_questions=list(synthesis.likely_interview_questions),
+        candidate_questions_for_employer=list(synthesis.candidate_questions_for_employer),
+        cover_letter_themes=cover_letter_dto,
+        traceability_matrix=traceability_dtos,
     )
 
 
@@ -1340,6 +2091,618 @@ def get_analytics_overview(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to generate analytics overview: {exc}",
         ) from exc
+
+
+# ---------------------------------------------------------------------------
+# Phase 6B: All Jobs Search, Browse & Unified Dossier Endpoints
+# ---------------------------------------------------------------------------
+
+class OpportunitySummaryItemDto(BaseModel):
+    id: UUID
+    opportunity_id: UUID | None = None
+    source_document_id: UUID
+    job_title: str
+    company: str
+    source: str
+    source_url: str
+    location: str | None = None
+    remote_status: str | None = None
+    queue_position: int | None = None
+    priority_rank: int | None = None
+    global_priority_rank: int | None = None
+    status: str
+    recommendation: str | None = None
+    stage_a_recommendation: str
+    stage_a_score: float
+    stage_a_priority: str
+    stage_b: dict[str, Any] | None = None
+    stage_b_recommendation: str | None = None
+    stage_b_score: float | None = None
+    stage_b_is_stale: bool = False
+    human_review: dict[str, Any] | None = None
+    human_review_decision: str | None = None
+    human_review_state: str = "UNREVIEWED"
+    evaluated_at: datetime | None = None
+    created_at: datetime | None = None
+
+
+class PaginatedOpportunityListResponse(BaseModel):
+    items: list[OpportunitySummaryItemDto]
+    total: int
+    total_count: int
+    page: int
+    page_size: int
+    total_pages: int
+    has_next: bool
+    has_prev: bool
+
+
+class StageADossierDto(BaseModel):
+    recommendation: str
+    opportunity_score: float
+    priority: str
+    recommendation_confidence: float
+    status: str
+    evaluated_at: datetime | None = None
+    supporting_evidence: list[dict[str, Any]] = []
+
+
+class StageBDossierDto(BaseModel):
+    id: UUID
+    recommendation: str
+    suitability_score: float
+    confidence: float
+    candidate_profile_version: str
+    evaluator_version: str
+    job_input_fingerprint: str
+    is_stale: bool = False
+    stale_reason: str | None = None
+    badges: list[str] = []
+    positive_highlights: list[str] = []
+    critical_blockers: list[str] = []
+    review_reasons: list[str] = []
+    summary: str
+    assessed_at: datetime | None = None
+    dimensions: list[StageBDimensionProjection] = []
+
+
+class HumanReviewDossierDto(BaseModel):
+    current_decision: str | None = None
+    state: str = "UNREVIEWED"
+    sub_status: str | None = None
+    decision_reason: str | None = None
+    notes: str | None = None
+    reviewer_identity: str | None = None
+    decided_at: datetime | None = None
+    history: list[HumanReviewItemResponse] = []
+
+
+class TailoringGateDossierDto(BaseModel):
+    is_available: bool
+    reason: str
+
+
+class OpportunityDossierResponse(BaseModel):
+    id: UUID
+    opportunity_id: UUID | None = None
+    source_document_id: UUID
+    job_title: str
+    company: str
+    source: str
+    source_url: str
+    raw_description: str
+    location: str | None = None
+    remote_status: str | None = None
+    salary: str | None = None
+    queue_position: int | None = None
+    priority_rank: int | None = None
+    global_priority_rank: int | None = None
+    status: str
+    posted_at: datetime | None = None
+    collected_at: datetime | None = None
+    stage_a: StageADossierDto
+    stage_b: StageBDossierDto | None = None
+    human_review: HumanReviewDossierDto
+    tailoring: TailoringGateDossierDto
+
+
+@app.get(
+    "/api/v1/opportunities",
+    response_model=PaginatedOpportunityListResponse,
+    tags=["All Jobs"],
+)
+def list_all_opportunities(
+    page: int = Query(1, ge=1, description="1-based page index"),
+    page_size: int = Query(25, ge=1, le=100, description="Records per page (default 25, max 100)"),
+    q: str | None = Query(None, description="Case-insensitive search across title, company, source, and URL"),
+    stage_a: str | None = Query(None, description="Filter by Stage A recommendation (apply, review, skip, all)"),
+    stage_b: str | None = Query(None, description="Filter by Stage B suitability state (has_assessment, no_assessment, strong_fit, good_fit, review, disqualified, all)"),
+    human_review: str | None = Query(None, description="Filter by human review decision (unreviewed, yes, maybe, no, all)"),
+    sort: str | None = Query("priority_desc", description="Sort order: priority_desc, score_desc, newest, oldest, queue_first"),
+    opp_repo: OpportunityRepository = Depends(get_opportunity_repository),
+    suitability_repo: CandidateSuitabilityRepository = Depends(get_candidate_suitability_repository),
+    human_review_repo: HumanOpportunityReviewRepository = Depends(get_human_review_repository),
+):
+    """
+    Paginated inventory of all stored opportunities.
+    Provides server-side search, filtering, and deterministic ordering across the entire 604+ job universe.
+    Zero database mutations; read-only projection.
+    """
+    bounded_page = max(1, page)
+    bounded_size = max(1, min(100, page_size))
+    offset = (bounded_page - 1) * bounded_size
+
+    matching_doc_ids: list[str] | None = None
+    include_opp_ids: list[str] | None = None
+    exclude_opp_ids: list[str] | None = None
+
+    client = opp_repo._client if hasattr(opp_repo, "_client") else None
+
+    # 1. Search Query Handling (title, company, source, URL)
+    if q and q.strip() and client:
+        search_term = f"%{q.strip()}%"
+        try:
+            found_docs = (
+                client.table("raw_documents")
+                .select("id")
+                .or_(f"source_url.ilike.{search_term},source.ilike.{search_term},raw_content.ilike.{search_term}")
+                .execute()
+            )
+            found_ev = (
+                client.table("evidence")
+                .select("source_document_id")
+                .ilike("value", search_term)
+                .execute()
+            )
+            doc_ids_set = set()
+            if found_docs.data:
+                doc_ids_set.update(str(r["id"]) for r in found_docs.data)
+            if found_ev.data:
+                doc_ids_set.update(str(r["source_document_id"]) for r in found_ev.data)
+            matching_doc_ids = list(doc_ids_set)
+        except Exception:
+            matching_doc_ids = []
+
+        if len(matching_doc_ids) == 0:
+            return PaginatedOpportunityListResponse(
+                items=[],
+                total=0,
+                total_count=0,
+                page=bounded_page,
+                page_size=bounded_size,
+                total_pages=0,
+                has_next=False,
+                has_prev=False,
+            )
+
+    # 2. Stage B State Filtering
+    if stage_b and stage_b.lower() != "all" and client:
+        sb_val = stage_b.lower().strip()
+        try:
+            if sb_val == "has_assessment":
+                res = client.table("candidate_suitability_assessments").select("opportunity_id").execute()
+                include_opp_ids = list(set(str(r["opportunity_id"]) for r in (res.data or [])))
+            elif sb_val == "no_assessment":
+                res = client.table("candidate_suitability_assessments").select("opportunity_id").execute()
+                exclude_opp_ids = list(set(str(r["opportunity_id"]) for r in (res.data or [])))
+            elif sb_val in ("strong_fit", "good_fit", "review", "disqualified"):
+                res = client.table("candidate_suitability_assessments").select("opportunity_id").eq("recommendation", sb_val).execute()
+                include_opp_ids = list(set(str(r["opportunity_id"]) for r in (res.data or [])))
+        except Exception:
+            pass
+
+    # 3. Human Review State Filtering
+    if human_review and human_review.lower() != "all" and client:
+        hr_val = human_review.lower().strip()
+        try:
+            if hr_val == "unreviewed":
+                res = client.table("human_opportunity_reviews").select("opportunity_id").execute()
+                reviewed_ids = list(set(str(r["opportunity_id"]) for r in (res.data or [])))
+                if exclude_opp_ids is None:
+                    exclude_opp_ids = reviewed_ids
+                else:
+                    exclude_opp_ids = list(set(exclude_opp_ids + reviewed_ids))
+            elif hr_val in ("yes", "maybe", "no"):
+                res = client.table("human_opportunity_reviews").select("opportunity_id").eq("decision", hr_val).execute()
+                hr_matching = list(set(str(r["opportunity_id"]) for r in (res.data or [])))
+                if include_opp_ids is None:
+                    include_opp_ids = hr_matching
+                else:
+                    include_opp_ids = [oid for oid in include_opp_ids if oid in hr_matching]
+        except Exception:
+            pass
+
+    # 4. Query Paginated Opportunities
+    opportunities, total_count = opp_repo.list_all(
+        offset=offset,
+        limit=bounded_size,
+        stage_a=stage_a,
+        source_doc_ids=matching_doc_ids,
+        include_opp_ids=include_opp_ids,
+        exclude_opp_ids=exclude_opp_ids,
+        sort=sort,
+    )
+
+    if not opportunities:
+        total_pages = (total_count + bounded_size - 1) // bounded_size if total_count > 0 else 0
+        return PaginatedOpportunityListResponse(
+            items=[],
+            total_count=total_count,
+            page=bounded_page,
+            page_size=bounded_size,
+            total_pages=total_pages,
+            has_next=False,
+            has_prev=bounded_page > 1,
+        )
+
+    # 5. Batch Prefetch Metadata for Opportunities on the Page
+    opp_ids_str = [str(o.id) for o in opportunities]
+    doc_ids_str = list(set(str(o.source_document_id) for o in opportunities))
+
+    docs_by_id: dict[str, Any] = {}
+    assessments_by_opp: dict[str, Any] = {}
+    reviews_by_opp: dict[str, Any] = {}
+
+    if client:
+        try:
+            doc_res = (
+                client.table("raw_documents")
+                .select("id, source, source_url, raw_content, collected_at")
+                .in_("id", doc_ids_str)
+                .execute()
+            )
+            for r in (doc_res.data or []):
+                docs_by_id[str(r["id"])] = r
+        except Exception:
+            pass
+
+        try:
+            ass_res = (
+                client.table("candidate_suitability_assessments")
+                .select("*")
+                .in_("opportunity_id", opp_ids_str)
+                .order("assessed_at", desc=True)
+                .execute()
+            )
+            for r in (ass_res.data or []):
+                k = str(r["opportunity_id"])
+                if k not in assessments_by_opp:
+                    assessments_by_opp[k] = suitability_repo._row_to_entity(r)
+        except Exception:
+            pass
+
+        try:
+            rev_res = (
+                client.table("human_opportunity_reviews")
+                .select("*")
+                .in_("opportunity_id", opp_ids_str)
+                .order("decided_at", desc=True)
+                .execute()
+            )
+            for r in (rev_res.data or []):
+                k = str(r["opportunity_id"])
+                if k not in reviews_by_opp:
+                    reviews_by_opp[k] = human_review_repo._row_to_entity(r)
+        except Exception:
+            pass
+
+    # 6. Transform to Summary Items
+    items: list[OpportunitySummaryItemDto] = []
+    for idx, opp in enumerate(opportunities):
+        opp_k = str(opp.id)
+        doc_k = str(opp.source_document_id)
+        raw_doc = docs_by_id.get(doc_k, {})
+        content = raw_doc.get("raw_content") or ""
+        src_url = raw_doc.get("source_url") or ""
+        source_name = raw_doc.get("source") or "Job Board"
+
+        job_title = resolve_job_title(content, src_url, None)
+        company = resolve_job_company(content, src_url, None)
+
+        assessment = assessments_by_opp.get(opp_k)
+        stage_b_rec = None
+        stage_b_score = None
+        stage_b_is_stale = False
+        if assessment is not None:
+            stage_b_rec = assessment.recommendation.value if hasattr(assessment.recommendation, "value") else str(assessment.recommendation)
+            stage_b_score = assessment.suitability_score
+            current_fp = compute_job_input_fingerprint(job_title, company, content)
+            stage_b_is_stale = (current_fp != assessment.job_input_fingerprint)
+
+        curr_rev = reviews_by_opp.get(opp_k)
+        hr_decision = None
+        hr_state = "UNREVIEWED"
+        if curr_rev is not None:
+            hr_decision = curr_rev.decision.value
+            if curr_rev.decision == HumanDecision.YES:
+                hr_state = "APPROVED_FOR_TAILORING"
+            elif curr_rev.decision == HumanDecision.NO:
+                hr_state = "DISQUALIFIED"
+            else:
+                hr_state = "MAYBE"
+
+        global_priority_rank = offset + idx + 1
+
+        items.append(
+            OpportunitySummaryItemDto(
+                id=opp.id,
+                opportunity_id=opp.id,
+                source_document_id=opp.source_document_id,
+                job_title=job_title,
+                company=company,
+                source=source_name,
+                source_url=src_url,
+                queue_position=opp.queue_position,
+                priority_rank=global_priority_rank,
+                global_priority_rank=global_priority_rank,
+                status=opp.status.value,
+                recommendation=opp.recommendation.value,
+                stage_a_recommendation=opp.recommendation.value,
+                stage_a_score=opp.opportunity_score,
+                stage_a_priority=opp.priority.value,
+                stage_b={"recommendation": stage_b_rec, "suitability_score": stage_b_score, "is_stale": stage_b_is_stale} if stage_b_rec else None,
+                stage_b_recommendation=stage_b_rec,
+                stage_b_score=stage_b_score,
+                stage_b_is_stale=stage_b_is_stale,
+                human_review={"current_decision": hr_decision, "decision": hr_decision, "sub_status": curr_rev.sub_status.value if curr_rev else None} if hr_decision else None,
+                human_review_decision=hr_decision,
+                human_review_state=hr_state,
+                evaluated_at=opp.evaluated_at,
+                created_at=opp.created_at,
+            )
+        )
+
+    total_pages = (total_count + bounded_size - 1) // bounded_size if total_count > 0 else 0
+
+    return PaginatedOpportunityListResponse(
+        items=items,
+        total=total_count,
+        total_count=total_count,
+        page=bounded_page,
+        page_size=bounded_size,
+        total_pages=total_pages,
+        has_next=bounded_page < total_pages,
+        has_prev=bounded_page > 1,
+    )
+
+
+@app.get(
+    "/api/v1/opportunities/{opportunity_id}/dossier",
+    response_model=OpportunityDossierResponse,
+    tags=["All Jobs"],
+)
+def get_opportunity_dossier(
+    opportunity_id: UUID,
+    opp_repo: OpportunityRepository = Depends(get_opportunity_repository),
+    suitability_repo: CandidateSuitabilityRepository = Depends(get_candidate_suitability_repository),
+    human_review_repo: HumanOpportunityReviewRepository = Depends(get_human_review_repository),
+) -> OpportunityDossierResponse:
+    """
+    Retrieve unified read-only dossier for any opportunity (both in and outside Top 25).
+    Zero persistence side effects; no automatic evaluation; read-only.
+    """
+    opp = opp_repo.get_by_id(opportunity_id)
+    if opp is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Opportunity {opportunity_id} not found in repository.",
+        )
+
+    client = opp_repo._client if hasattr(opp_repo, "_client") else None
+
+    # 1. Fetch Document Content
+    content = ""
+    source_url = ""
+    source_name = "Job Board"
+    collected_at = None
+    if client and opp.source_document_id:
+        try:
+            doc_res = (
+                client.table("raw_documents")
+                .select("raw_content, source_url, source, collected_at")
+                .eq("id", str(opp.source_document_id))
+                .limit(1)
+                .execute()
+            )
+            if doc_res.data:
+                d = doc_res.data[0]
+                content = d.get("raw_content") or ""
+                source_url = d.get("source_url") or ""
+                source_name = d.get("source") or "Job Board"
+                if d.get("collected_at"):
+                    try:
+                        collected_at = datetime.fromisoformat(str(d["collected_at"]).replace("Z", "+00:00"))
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
+    job_title = resolve_job_title(content, source_url, None)
+    company = resolve_job_company(content, source_url, None)
+
+    # 2. Fetch Evidence
+    evidence_items: list[dict[str, Any]] = []
+    location = None
+    remote_status = None
+    salary = None
+    if client:
+        try:
+            ev_res = (
+                client.table("evidence")
+                .select("id, category, value")
+                .eq("source_document_id", str(opp.source_document_id))
+                .execute()
+            )
+            for r in (ev_res.data or []):
+                cat = r.get("category", "")
+                val = r.get("value", "")
+                evidence_items.append({"category": cat, "value": val})
+                if cat == "location" and not location:
+                    location = val
+                elif cat == "remote_policy" and not remote_status:
+                    remote_status = val
+                elif cat == "salary" and not salary:
+                    salary = val
+        except Exception:
+            pass
+
+    # Extract metadata from header lines if evidence was sparse
+    for line in content.splitlines()[:10]:
+        l_lower = line.lower()
+        if "location:" in l_lower and not location:
+            location = line.split(":", 1)[1].strip()
+        elif "employment type:" in l_lower and not remote_status:
+            remote_status = line.split(":", 1)[1].strip()
+
+    # 3. Construct Stage A Section
+    stage_a_section = StageADossierDto(
+        recommendation=opp.recommendation.value,
+        opportunity_score=opp.opportunity_score,
+        priority=opp.priority.value,
+        recommendation_confidence=opp.recommendation_confidence,
+        status=opp.status.value,
+        evaluated_at=opp.evaluated_at,
+        supporting_evidence=evidence_items,
+    )
+
+    # 4. Construct Stage B Section (None if unassessed)
+    assessment = None
+    try:
+        assessment = suitability_repo.get_current_assessment(opp.id)
+    except Exception:
+        assessment = None
+
+    stage_b_section = None
+    stage_b_is_stale = False
+    if assessment is not None:
+        current_fp = compute_job_input_fingerprint(job_title, company, content)
+        is_stale = (current_fp != assessment.job_input_fingerprint)
+        stage_b_is_stale = is_stale
+        stale_reason = "JOB_CONTENT_CHANGED" if is_stale else None
+
+        dims = [
+            StageBDimensionProjection(
+                dimension=(
+                    getattr(d, "dimension_code", None)
+                    or getattr(d, "dimension_name", None)
+                    or (d.dimension.value if hasattr(d, "dimension") and hasattr(d.dimension, "value") else str(getattr(d, "dimension", "unknown")))
+                ),
+                score=d.score,
+                weight=d.weight,
+                evidence_state=d.evidence_state.value if hasattr(d.evidence_state, "value") else str(d.evidence_state),
+                summary=d.summary,
+            )
+            for d in getattr(assessment, "dimensions", ())
+        ]
+
+        stage_b_section = StageBDossierDto(
+            id=assessment.id,
+            recommendation=assessment.recommendation.value if hasattr(assessment.recommendation, "value") else str(assessment.recommendation),
+            suitability_score=assessment.suitability_score,
+            confidence=assessment.confidence,
+            candidate_profile_version=assessment.candidate_profile_version,
+            evaluator_version=assessment.evaluator_version,
+            job_input_fingerprint=assessment.job_input_fingerprint,
+            is_stale=is_stale,
+            stale_reason=stale_reason,
+            badges=list(getattr(assessment, "badges", ())),
+            positive_highlights=list(getattr(assessment, "positive_highlights", ())),
+            critical_blockers=list(getattr(assessment, "critical_blockers", ())),
+            review_reasons=list(getattr(assessment, "review_reasons", ())),
+            summary=assessment.summary,
+            assessed_at=assessment.assessed_at,
+            dimensions=dims,
+        )
+
+    # 5. Construct Human Review Section
+    current_rev = None
+    history_revs = []
+    try:
+        current_rev = human_review_repo.get_current_decision(opp.id)
+        history_revs = human_review_repo.get_decision_history(opp.id)
+    except Exception:
+        pass
+
+    if current_rev is not None:
+        if current_rev.decision == HumanDecision.YES:
+            hr_state = "APPROVED_FOR_TAILORING"
+        elif current_rev.decision == HumanDecision.NO:
+            hr_state = "DISQUALIFIED"
+        else:
+            hr_state = "MAYBE"
+
+        history_dtos = [_to_human_review_item_response(h) for h in history_revs]
+
+        human_review_section = HumanReviewDossierDto(
+            current_decision=current_rev.decision.value,
+            state=hr_state,
+            sub_status=current_rev.sub_status.value,
+            decision_reason=current_rev.decision_reason,
+            notes=current_rev.notes,
+            reviewer_identity=current_rev.reviewer_identity,
+            decided_at=current_rev.decided_at,
+            history=history_dtos,
+        )
+    else:
+        human_review_section = HumanReviewDossierDto(
+            current_decision=None,
+            state="UNREVIEWED",
+            sub_status=None,
+            decision_reason=None,
+            notes=None,
+            reviewer_identity=None,
+            decided_at=None,
+            history=[],
+        )
+
+    # 6. Evaluate Tailoring Availability Gate
+    tailoring_available = False
+    tailoring_reason = ""
+
+    if opp.recommendation not in (Recommendation.APPLY, Recommendation.REVIEW):
+        tailoring_reason = f"Locked: Stage A recommendation is {opp.recommendation.value.upper()}. Tailoring is authorized only for APPLY or REVIEW."
+    elif current_rev is None:
+        tailoring_reason = "Locked: Opportunity is UNREVIEWED. Explicit Human YES required."
+    elif current_rev.decision != HumanDecision.YES:
+        tailoring_reason = f"Locked: Human Decision is {current_rev.decision.value.upper()}. Explicit Human YES required."
+    elif current_rev.sub_status != HumanDecisionSubStatus.READY_FOR_TAILORING:
+        tailoring_reason = f"Locked: Human review sub-status is {current_rev.sub_status.value}. Requires READY_FOR_TAILORING."
+    elif assessment is None:
+        tailoring_reason = "Locked: Stage B candidate suitability assessment is missing."
+    elif stage_b_is_stale:
+        tailoring_reason = "Locked: Stage B suitability assessment is stale (job content changed). Re-evaluation required."
+    else:
+        tailoring_available = True
+        tailoring_reason = "Available: Opportunity approved with Human YES and ready_for_tailoring."
+
+    tailoring_section = TailoringGateDossierDto(
+        is_available=tailoring_available,
+        reason=tailoring_reason,
+    )
+
+    return OpportunityDossierResponse(
+        id=opp.id,
+        opportunity_id=opp.id,
+        source_document_id=opp.source_document_id,
+        job_title=job_title,
+        company=company,
+        source=source_name,
+        source_url=source_url,
+        raw_description=content,
+        location=location,
+        remote_status=remote_status,
+        salary=salary,
+        queue_position=opp.queue_position,
+        priority_rank=opp.queue_position,
+        global_priority_rank=opp.queue_position,  # Preserves queue position when in Top 25
+        status=opp.status.value,
+        posted_at=opp.evaluated_at,
+        collected_at=collected_at,
+        stage_a=stage_a_section,
+        stage_b=stage_b_section,
+        human_review=human_review_section,
+        tailoring=tailoring_section,
+    )
 
 
 # --- Mount Frontend Static Files ---

@@ -36,18 +36,29 @@ class RawDocumentRepository:
         try:
             response = self._client.table("raw_documents").insert(payload).execute()
             if not response.data:
-                raise RepositoryError("Failed to save RawDocument: empty response from database")
+                raise RepositoryError(
+                    "Failed to save RawDocument: empty response from database"
+                )
             return self._row_to_entity(response.data[0])
+
         except RepositoryError:
             raise
+
         except Exception as exc:
             code = getattr(exc, "code", None)
-            if code == "23505" or (isinstance(exc, dict) and exc.get("code") == "23505"):
+
+            if code == "23505" or (
+                isinstance(exc, dict) and exc.get("code") == "23505"
+            ):
                 raise DuplicateDocumentError(
-                    f"RawDocument duplicate detected for source='{document.source.value}' "
+                    f"RawDocument duplicate detected for "
+                    f"source='{document.source.value}' "
                     f"and URL='{document.source_url}'."
                 ) from exc
-            raise RepositoryError(f"Database error while saving RawDocument: {exc}") from exc
+
+            raise RepositoryError(
+                f"Database error while saving RawDocument: {exc}"
+            ) from exc
 
     def get_by_id(self, document_id: UUID | str) -> RawDocument | None:
         """
@@ -56,6 +67,7 @@ class RawDocumentRepository:
         Returns None if no matching document exists.
         """
         id_str = str(document_id)
+
         try:
             response = (
                 self._client.table("raw_documents")
@@ -63,20 +75,56 @@ class RawDocumentRepository:
                 .eq("id", id_str)
                 .execute()
             )
+
             if not response.data:
                 return None
+
             return self._row_to_entity(response.data[0])
+
         except Exception as exc:
             raise RepositoryError(
-                f"Database error while retrieving RawDocument with id '{id_str}': {exc}"
+                f"Database error while retrieving RawDocument "
+                f"with id '{id_str}': {exc}"
+            ) from exc
+
+    def get_by_source_and_url(
+        self,
+        source: SourceType,
+        source_url: str,
+    ) -> RawDocument | None:
+        """
+        Retrieve a RawDocument by the unique (source, source_url) key.
+        """
+        try:
+            response = (
+                self._client.table("raw_documents")
+                .select("*")
+                .eq("source", source.value)
+                .eq("source_url", source_url)
+                .limit(1)
+                .execute()
+            )
+
+            if not response.data:
+                return None
+
+            return self._row_to_entity(response.data[0])
+
+        except Exception as exc:
+            raise RepositoryError(
+                f"Database error while retrieving RawDocument for "
+                f"source='{source.value}', source_url='{source_url}': {exc}"
             ) from exc
 
     @staticmethod
     def _row_to_entity(row: dict[str, Any]) -> RawDocument:
         """Convert a database record row into a RawDocument domain entity."""
         collected_at_str = row["collected_at"]
+
         if isinstance(collected_at_str, str):
-            collected_at = datetime.fromisoformat(collected_at_str.replace("Z", "+00:00"))
+            collected_at = datetime.fromisoformat(
+                collected_at_str.replace("Z", "+00:00")
+            )
         else:
             collected_at = collected_at_str
 

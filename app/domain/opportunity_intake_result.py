@@ -79,6 +79,7 @@ class IntakePipelineBatchSummary:
     partial_count: int
     daily_queue: DailyOpportunityQueue | None = None
     duration_ms: float = 0.0
+    cursor: str | None = None
 
     @classmethod
     def create(
@@ -86,6 +87,7 @@ class IntakePipelineBatchSummary:
         results: tuple[OrchestratedIntakeResult, ...],
         daily_queue: DailyOpportunityQueue | None = None,
         duration_ms: float = 0.0,
+        cursor: str | None = None,
     ) -> IntakePipelineBatchSummary:
         new_c = sum(1 for r in results if r.deduplication_status == DeduplicationStatus.NEW and r.intake_status != IntakeStatus.INVALID)
         dup_c = sum(1 for r in results if r.deduplication_status == DeduplicationStatus.DUPLICATE)
@@ -105,4 +107,5 @@ class IntakePipelineBatchSummary:
             partial_count=part_c,
             daily_queue=daily_queue,
             duration_ms=duration_ms,
+            cursor=cursor,
         )

@@ -62,7 +62,8 @@ class OpportunityScoringService:
                 title_val = ev.value
             elif ev.category.value in ("skill", "technology"):
                 skills_val.append(ev.value)
-            content_val += f" {ev.value} {ev.supporting_text}"
+            if ev.supporting_text:
+                content_val += f" {ev.supporting_text}"
 
         cap_result = classify_role_and_capabilities(
             job_title=title_val,
@@ -196,15 +197,25 @@ class OpportunityScoringService:
                 f"under {scope.priority_strategy.value} strategy. {cap_result.explanation}"
             )
         elif is_cap_profile and cap_result.role_fit == RoleFitClassification.SUPPORT_FIT:
-            # Strict SUPPORT_FIT Gate: Roles without Primary or Secondary marketing alignment are capped <= 60.0
             raw_score = sum(ds.weighted_score for ds in dimension_scores)
-            overall_score = round(max(0.0, min(60.0, raw_score)), 2)
-            priority = PriorityTier.MEDIUM if overall_score >= 60.0 else PriorityTier.LOW
-            is_eligible = True
-            explanation = (
-                f"Opportunity classified as SUPPORT_FIT ({title_val or 'Support/general role'}). "
-                f"Lacks core marketing/SEO/growth alignment. Score capped at {overall_score}/100."
-            )
+            if getattr(cap_result, "is_marketing_identity", False):
+                # General Marketing role with sparse specialized evidence: approved range 65.0 - 72.0
+                overall_score = round(max(65.0, min(72.0, max(raw_score, cap_result.weighted_capability_score))), 2)
+                priority = PriorityTier.MEDIUM
+                is_eligible = True
+                explanation = (
+                    f"Opportunity classified as General Marketing (SUPPORT_FIT) with sparse evidence ({title_val or 'Marketing role'}). "
+                    f"Score dynamically capped at {overall_score}/100. Reviewable."
+                )
+            else:
+                # Strict Non-Marketing SUPPORT_FIT Gate: Capped <= 60.0, Priority LOW
+                overall_score = round(max(0.0, min(60.0, raw_score)), 2)
+                priority = PriorityTier.LOW
+                is_eligible = True
+                explanation = (
+                    f"Opportunity classified as SUPPORT_FIT ({title_val or 'Support/general role'}). "
+                    f"Lacks core marketing/SEO/growth alignment. Score capped at {overall_score}/100."
+                )
         else:
             raw_score = sum(ds.weighted_score for ds in dimension_scores)
             overall_score = round(max(0.0, min(100.0, raw_score)), 2)

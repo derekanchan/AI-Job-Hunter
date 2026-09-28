@@ -1,3 +1,4 @@
+from app.repositories.candidate_suitability_repository import CandidateSuitabilityRepository
 from app.repositories.evidence_repository import EvidenceRepository
 from app.repositories.exceptions import EntityNotFoundError, RepositoryError
 from app.repositories.opportunity_outcome_repository import OpportunityOutcomeRepository
@@ -11,7 +12,9 @@ __all__ = [
     "OpportunityRepository",
     "OpportunityOutcomeRepository",
     "SourceRegistryRepository",
+    "CandidateSuitabilityRepository",
     "RepositoryError",
     "EntityNotFoundError",
 ]
+
 

@@ -6,6 +6,7 @@ from typing import Any, Callable, Mapping, Sequence
 from app.domain.opportunity_intake import IntakeStatus, SourceOpportunityPayload
 from app.domain.raw_document import SourceType
 from app.domain.source_adapter import SourceAdapterConfig, SourceAdapterResult
+from app.infrastructure.connectors.feed_connector import parse_wwr_title
 
 
 class FeedSourceAdapter:
@@ -112,13 +113,27 @@ class FeedSourceAdapter:
 
                 # RSS standard keys: title, link, description, guid, pubDate
                 title = item.get("title")
+                company = item.get("company")
                 link = item.get("link") or item.get("url")
                 guid = item.get("guid") or item.get("id") or link
                 content = item.get("description") or item.get("summary") or item.get("content") or item
+                original_title = item.get("original_title") or item.get("metadata", {}).get("original_title") or title
+
+                # Defense-in-depth: If company is missing and this is WWR, extract from title
+                is_wwr = "weworkremotely" in self.source_name.lower() or ("weworkremotely.com" in (link or "").lower())
+                if not company and is_wwr and title:
+                    extracted_co, clean_title = parse_wwr_title(title, is_wwr=True)
+                    if extracted_co:
+                        company = extracted_co
+                        title = clean_title
 
                 metadata_dict = dict(item.get("metadata", {}))
                 if title:
                     metadata_dict["title"] = title
+                if company:
+                    metadata_dict["company"] = company
+                if original_title:
+                    metadata_dict["original_title"] = original_title
                 if item.get("author"):
                     metadata_dict["author"] = item["author"]
                 if item.get("category"):

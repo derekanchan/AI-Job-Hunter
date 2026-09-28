@@ -70,7 +70,7 @@ def test_fewer_than_25_opportunities_all_selected() -> None:
 
 def test_exactly_25_opportunities_all_selected() -> None:
     service = RollingQueueService()
-    opportunities = [_make_opp(score=60.0 + i) for i in range(25)]
+    opportunities = [_make_opp(score=65.0 + i) for i in range(25)]
 
     result = service.calculate_rolling_queue(opportunities)
 
@@ -83,8 +83,8 @@ def test_exactly_25_opportunities_all_selected() -> None:
 
 def test_more_than_25_opportunities_displaces_lowest_scores() -> None:
     service = RollingQueueService()
-    # 50 opportunities with scores 55.0 to 104.0 (bounded 55.0 to 100.0)
-    opportunities = [_make_opp(score=55.0 + (i * 0.9)) for i in range(50)]
+    # 50 opportunities with scores 65.0 to 99.3 (bounded 65.0 to 100.0)
+    opportunities = [_make_opp(score=65.0 + (i * 0.7)) for i in range(50)]
 
     result = service.calculate_rolling_queue(opportunities)
 
@@ -136,7 +136,7 @@ def test_deterministic_tie_breaking_reproducible() -> None:
 
 def test_contiguous_queue_positions_starting_at_one() -> None:
     service = RollingQueueService()
-    opportunities = [_make_opp(score=60.0 + i) for i in range(15)]
+    opportunities = [_make_opp(score=65.0 + i) for i in range(15)]
 
     result = service.calculate_rolling_queue(opportunities)
     positions = [opp.queue_position for opp in result.selected_opportunities]
@@ -170,7 +170,7 @@ def test_ineligible_terminal_and_disqualified_statuses_excluded() -> None:
     opp_completed = _make_opp(score=95.0, status=PipelineStatus.COMPLETED)
     opp_skip = _make_opp(score=90.0, recommendation=Recommendation.SKIP)
     opp_disqualified = _make_opp(score=85.0, priority=PriorityTier.DISQUALIFIED)
-    opp_low_score = _make_opp(score=40.0)  # Below MIN_ELIGIBLE_SCORE 55.0
+    opp_low_score = _make_opp(score=40.0)  # Below MIN_ELIGIBLE_SCORE 65.0
 
     all_opps = [
         opp_valid,
@@ -197,17 +197,17 @@ def test_boundary_conditions_24_25_26_items() -> None:
     service = RollingQueueService()
 
     # 24 items
-    res_24 = service.calculate_rolling_queue([_make_opp(score=60.0 + (i * 0.5)) for i in range(24)])
+    res_24 = service.calculate_rolling_queue([_make_opp(score=65.0 + (i * 0.5)) for i in range(24)])
     assert len(res_24.selected_opportunities) == 24
     assert len(res_24.displaced_opportunities) == 0
 
     # 25 items
-    res_25 = service.calculate_rolling_queue([_make_opp(score=60.0 + (i * 0.5)) for i in range(25)])
+    res_25 = service.calculate_rolling_queue([_make_opp(score=65.0 + (i * 0.5)) for i in range(25)])
     assert len(res_25.selected_opportunities) == 25
     assert len(res_25.displaced_opportunities) == 0
 
     # 26 items
-    res_26 = service.calculate_rolling_queue([_make_opp(score=60.0 + (i * 0.5)) for i in range(26)])
+    res_26 = service.calculate_rolling_queue([_make_opp(score=65.0 + (i * 0.5)) for i in range(26)])
     assert len(res_26.selected_opportunities) == 25
     assert len(res_26.displaced_opportunities) == 1
 

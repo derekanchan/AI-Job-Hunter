@@ -93,12 +93,40 @@ class OpportunityIntakeNormalizer:
             )
 
         # 5. Metadata Extraction & Normalization
-        final_title = self._clean_string(title or extracted_metadata.get("title") or extracted_metadata.get("job_title"))
-        final_company = self._clean_string(company_name or extracted_metadata.get("company") or extracted_metadata.get("company_name"))
-        final_location = self._clean_string(location_raw or extracted_metadata.get("location"))
-        final_emp_type = self._clean_string(employment_type_raw or extracted_metadata.get("employment_type") or extracted_metadata.get("work_arrangement"))
-        final_url = self._clean_string(payload.source_url or extracted_metadata.get("url") or extracted_metadata.get("source_url"))
-        final_external_id = self._clean_string(payload.external_id or extracted_metadata.get("id") or extracted_metadata.get("external_id"))
+        final_title = self._clean_string(
+            title
+            or extracted_metadata.get("title")
+            or extracted_metadata.get("job_title")
+            or extracted_metadata.get("jobTitle")
+        )
+        final_company = self._clean_string(
+            company_name
+            or extracted_metadata.get("company")
+            or extracted_metadata.get("company_name")
+            or extracted_metadata.get("companyName")
+        )
+        final_location = self._clean_string(
+            location_raw
+            or extracted_metadata.get("location")
+            or extracted_metadata.get("jobGeo")
+        )
+        final_emp_type = self._clean_string(
+            employment_type_raw
+            or extracted_metadata.get("employment_type")
+            or extracted_metadata.get("jobType")
+            or extracted_metadata.get("work_arrangement")
+        )
+        final_url = self._clean_string(
+            payload.source_url
+            or extracted_metadata.get("url")
+            or extracted_metadata.get("source_url")
+        )
+        final_external_id = self._clean_string(
+            payload.external_id
+            or extracted_metadata.get("id")
+            or extracted_metadata.get("external_id")
+            or extracted_metadata.get("jobSlug")
+        )
 
         # 6. Calculate Immutable Provenance (Deterministic SHA-256 of canonical text)
         provenance = SourceProvenance.create(
@@ -174,12 +202,18 @@ class OpportunityIntakeNormalizer:
                 return "", ["Dictionary payload is empty."]
 
             # Extract common metadata keys into metadata dict
-            for k in ("title", "job_title", "company", "company_name", "location", "employment_type", "url", "id", "external_id"):
+            for k in (
+                "title", "job_title", "jobTitle",
+                "company", "company_name", "companyName",
+                "location", "jobGeo",
+                "employment_type", "jobType",
+                "url", "id", "external_id", "jobSlug",
+            ):
                 if k in raw_payload and k not in extracted_metadata:
                     extracted_metadata[k] = raw_payload[k]
 
             # Assemble clean text representation
-            description_keys = ("description", "job_description", "body", "content", "details")
+            description_keys = ("description", "job_description", "jobDescription", "body", "content", "details")
             desc_text = None
             for dk in description_keys:
                 if dk in raw_payload and str(raw_payload[dk]).strip():
@@ -187,16 +221,18 @@ class OpportunityIntakeNormalizer:
                     break
 
             lines: list[str] = []
-            if "title" in raw_payload or "job_title" in raw_payload:
-                t = raw_payload.get("title") or raw_payload.get("job_title")
+            if any(k in raw_payload for k in ("title", "job_title", "jobTitle")):
+                t = raw_payload.get("title") or raw_payload.get("job_title") or raw_payload.get("jobTitle")
                 lines.append(f"Job Title: {t}")
-            if "company" in raw_payload or "company_name" in raw_payload:
-                c = raw_payload.get("company") or raw_payload.get("company_name")
+            if any(k in raw_payload for k in ("company", "company_name", "companyName")):
+                c = raw_payload.get("company") or raw_payload.get("company_name") or raw_payload.get("companyName")
                 lines.append(f"Company: {c}")
-            if "location" in raw_payload:
-                lines.append(f"Location: {raw_payload['location']}")
-            if "employment_type" in raw_payload:
-                lines.append(f"Employment Type: {raw_payload['employment_type']}")
+            if "location" in raw_payload or "jobGeo" in raw_payload:
+                loc = raw_payload.get("location") or raw_payload.get("jobGeo")
+                lines.append(f"Location: {loc}")
+            if "employment_type" in raw_payload or "jobType" in raw_payload:
+                et = raw_payload.get("employment_type") or raw_payload.get("jobType")
+                lines.append(f"Employment Type: {et}")
 
             if desc_text:
                 if lines:
@@ -205,7 +241,12 @@ class OpportunityIntakeNormalizer:
             else:
                 # Deterministic fallback: sort other keys alphabetically
                 for k in sorted(raw_payload.keys()):
-                    if k not in ("title", "job_title", "company", "company_name", "location", "employment_type"):
+                    if k not in (
+                        "title", "job_title", "jobTitle",
+                        "company", "company_name", "companyName",
+                        "location", "jobGeo",
+                        "employment_type", "jobType",
+                    ):
                         lines.append(f"{k}: {raw_payload[k]}")
 
             return "\n".join(lines), []

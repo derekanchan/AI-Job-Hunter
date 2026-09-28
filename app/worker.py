@@ -6,13 +6,17 @@ Strictly decoupled from FastAPI web tier.
 """
 from __future__ import annotations
 
+import json
 import logging
+from logging.handlers import RotatingFileHandler
 import os
+from pathlib import Path
 import signal
 import sys
 import time
 from datetime import datetime, timezone
 from typing import NoReturn
+from uuid import UUID
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -22,7 +26,13 @@ import httpx
 from app.core.config import DatabaseSettings
 from app.core.database import get_supabase_client
 from app.domain.application_scope import ApplicationScope
+from app.domain.capability_profile import (
+    RoleFitClassification,
+    classify_role_and_capabilities,
+)
 from app.domain.opportunity import Opportunity, PipelineStatus
+from app.domain.opportunity_identity import DeduplicationStatus, OpportunityIdentity
+from app.domain.opportunity_intake import IntakeStatus, SourceOpportunityPayload
 from app.domain.opportunity_recommendation import Recommendation
 from app.domain.opportunity_score import PriorityTier
 from app.domain.raw_document import SourceType
@@ -32,11 +42,24 @@ from app.infrastructure.scheduling.scheduler import AcquisitionScheduler, LeaseM
 from app.repositories.evidence_repository import EvidenceRepository
 from app.repositories.opportunity_repository import OpportunityRepository
 from app.repositories.raw_document_repository import RawDocumentRepository
+from app.repositories.source_registry_repository import SourceRegistryRepository
+from app.services.application_scope_evaluator import (
+    DeterministicApplicationScopeEvaluator,
+    EvaluationStatus,
+)
 from app.services.controlled_opportunity_acquisition import ControlledOpportunityAcquisitionService
 from app.services.document_persistence_service import DocumentPersistenceService
 from app.services.job_evidence_extractor import JobEvidenceExtractor
+from app.services.opportunity_deduplication import OpportunityDeduplicationService
 from app.services.opportunity_intake_coordinator import OpportunityIntakeCoordinator
 from app.services.opportunity_intake_normalizer import OpportunityIntakeNormalizer
+from app.services.opportunity_recommendation import OpportunityRecommendationService
+from app.services.opportunity_scoring import OpportunityScoringService
+from app.services.rolling_queue_coordinator import (
+    QueueReconciliationSummary,
+    RollingQueueCoordinator,
+)
+from app.services.rolling_queue_service import RollingQueueService
 from app.services.source_provisioning import (
     SourceAdapterFactory,
     SourceProvisioningConfig,
@@ -45,11 +68,46 @@ from app.services.source_provisioning import (
 from app.services.source_registry import SourceRegistry
 
 # --- Structured Logging Configuration ---
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] [WORKER] %(message)s",
-    datefmt="%Y-%m-%d %H:%M:%S",
-)
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+LOG_DIR = PROJECT_ROOT / "logs"
+LOG_DIR.mkdir(parents=True, exist_ok=True)
+LOG_FILE = LOG_DIR / "worker.log"
+
+LOG_FORMAT = "%(asctime)s [%(levelname)s] [WORKER] %(message)s"
+DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
+_formatter = logging.Formatter(LOG_FORMAT, datefmt=DATE_FORMAT)
+
+_root_logger = logging.getLogger()
+_root_logger.setLevel(logging.INFO)
+
+# Attach RotatingFileHandler if not already present
+if not any(
+    isinstance(h, RotatingFileHandler)
+    and os.path.abspath(getattr(h, "baseFilename", "")) == os.path.abspath(str(LOG_FILE))
+    for h in _root_logger.handlers
+):
+    _file_handler = RotatingFileHandler(
+        filename=str(LOG_FILE),
+        maxBytes=5 * 1024 * 1024,
+        backupCount=5,
+        encoding="utf-8",
+    )
+    _file_handler.setLevel(logging.INFO)
+    _file_handler.setFormatter(_formatter)
+    _root_logger.addHandler(_file_handler)
+
+# Attach StreamHandler (console / stderr) if not already present
+if not any(
+    isinstance(h, logging.StreamHandler)
+    and not isinstance(h, RotatingFileHandler)
+    and getattr(h, "stream", None) is sys.stderr
+    for h in _root_logger.handlers
+):
+    _stream_handler = logging.StreamHandler(sys.stderr)
+    _stream_handler.setLevel(logging.INFO)
+    _stream_handler.setFormatter(_formatter)
+    _root_logger.addHandler(_stream_handler)
+
 logger = logging.getLogger("ai_job_hunter.worker")
 
 # Authoritative Production Invariants
@@ -88,6 +146,344 @@ def safe_live_get_handler(req: ConnectorRequest) -> ConnectorResponse:
     )
 
 
+class ProductionWorkerPipeline:
+    """
+    Authoritative decision-pipeline orchestrator for the production worker.
+    Integrates normalization, title exclusion, role identity, evidence extraction,
+    deterministic scope evaluation, capability classification, dynamic scoring,
+    recommendation, deduplication, persistence, and rolling-queue reconciliation.
+    Guarantees that no hardcoded scores (such as 82.5) or unearned default statuses are assigned.
+    """
+
+    def __init__(
+        self,
+        scope: ApplicationScope | None = None,
+        normalizer: OpportunityIntakeNormalizer | None = None,
+        evidence_extractor: JobEvidenceExtractor | None = None,
+        scope_evaluator: DeterministicApplicationScopeEvaluator | None = None,
+        scoring_service: OpportunityScoringService | None = None,
+        recommendation_service: OpportunityRecommendationService | None = None,
+        deduplication_service: OpportunityDeduplicationService | None = None,
+        doc_persistence: DocumentPersistenceService | None = None,
+        opportunity_repository: OpportunityRepository | None = None,
+        queue_coordinator: RollingQueueCoordinator | None = None,
+    ) -> None:
+        self.scope = scope or ApplicationScope.personalized()
+        self.normalizer = normalizer or OpportunityIntakeNormalizer()
+        self.evidence_extractor = evidence_extractor or JobEvidenceExtractor()
+        self.scope_evaluator = scope_evaluator or DeterministicApplicationScopeEvaluator()
+        self.scoring_service = scoring_service or OpportunityScoringService()
+        self.recommendation_service = recommendation_service or OpportunityRecommendationService()
+        self.deduplication_service = deduplication_service or OpportunityDeduplicationService()
+        self.doc_persistence = doc_persistence
+        self.opportunity_repository = opportunity_repository
+        self.queue_coordinator = queue_coordinator
+        self.last_batch_docs_count: int = 0
+        self.last_batch_evidence_count: int = 0
+
+    def process_single_payload(
+        self,
+        payload: SourceOpportunityPayload,
+        existing_identities: list[OpportunityIdentity] | None = None,
+    ) -> Opportunity | None:
+        """
+        Process a single ATS payload through the authoritative decision pipeline.
+        Returns the saved Opportunity domain entity, or None if skipped/invalid/error.
+        """
+        identities = existing_identities if existing_identities is not None else []
+
+        # 1. Normalization
+        norm_res = self.normalizer.normalize(payload)
+        if (
+            norm_res.status == IntakeStatus.INVALID
+            or not norm_res.raw_document
+            or not norm_res.normalized_opportunity
+        ):
+            logger.warning(
+                "Normalizer rejected payload %s: %s",
+                getattr(payload, "external_id", "unknown"),
+                norm_res.validation_errors,
+            )
+            return None
+
+        norm_opp = norm_res.normalized_opportunity
+        raw_doc = norm_res.raw_document
+
+        # 2. Title-level hard exclusion & Role identity classification
+        initial_cap = classify_role_and_capabilities(
+            job_title=norm_opp.title,
+            job_content=raw_doc.raw_content,
+            extracted_skills=(),
+        )
+
+        # 3. Evidence Extraction
+        extracted_ev = self.evidence_extractor.extract(raw_doc)
+        if norm_opp.employment_type_raw:
+            from app.domain.evidence import Evidence, EvidenceCategory
+            extracted_ev.append(
+                Evidence(
+                    source_document_id=raw_doc.id,
+                    category=EvidenceCategory.EMPLOYMENT_TYPE,
+                    value=norm_opp.employment_type_raw,
+                    supporting_text=f"Employment type: {norm_opp.employment_type_raw}",
+                    confidence=1.0,
+                )
+            )
+
+        # 4. Scope Evaluation (Deterministic Hard Constraints & Exclusions)
+        eval_res = self.scope_evaluator.evaluate(self.scope, extracted_ev)
+
+        # 5. Capability / Role-Fit Classification with Extracted Skills
+        extracted_skills = tuple(
+            e.value for e in extracted_ev if e.category.value in ("skill", "technology")
+        )
+        is_disqualified = (
+            eval_res.status == EvaluationStatus.DISQUALIFIED
+            or initial_cap.role_fit == RoleFitClassification.DISQUALIFIED
+        )
+        cap_result = classify_role_and_capabilities(
+            job_title=norm_opp.title,
+            job_content=raw_doc.raw_content,
+            extracted_skills=extracted_skills,
+            is_disqualified=is_disqualified,
+        )
+
+        # 6. Dynamic Scoring (OpportunityScoringService)
+        score_res = self.scoring_service.score(
+            scope=self.scope,
+            deterministic_result=eval_res,
+            semantic_assessments=(),
+            evidence=extracted_ev,
+        )
+
+        # 7. Conservative Recommendation (OpportunityRecommendationService)
+        rec_res = self.recommendation_service.recommend(
+            scope=self.scope,
+            deterministic_result=eval_res,
+            score_result=score_res,
+            semantic_assessments=(),
+            evidence=extracted_ev,
+        )
+
+        # 8. Deduplication
+        dedup_decision = self.deduplication_service.evaluate(norm_opp, identities)
+        if dedup_decision.status == DeduplicationStatus.DUPLICATE:
+            logger.info(
+                "Deduplication rejected duplicate candidate: %s (%s)",
+                norm_opp.title,
+                dedup_decision.reason,
+            )
+            return None
+
+        # Build and register identity for in-flight deduplication
+        new_identity = self.deduplication_service.build_identity(
+            norm_opp, canonical_opportunity_id=dedup_decision.canonical_opportunity_id
+        )
+        identities.append(new_identity)
+
+                # 9. Persistence of Raw Document and Evidence
+        if self.doc_persistence is not None:
+            try:
+                persisted_doc = self.doc_persistence.persist_document_with_evidence(
+                    raw_doc,
+                    extracted_ev,
+                )
+
+                # Use the actual persisted RawDocument. On a duplicate,
+                # the persistence service returns the existing database row.
+                raw_doc = persisted_doc.document
+
+                if not persisted_doc.is_duplicate:
+                    self.last_batch_docs_count += 1
+                    self.last_batch_evidence_count += len(extracted_ev)
+
+            except Exception as p_err:
+                logger.debug(
+                    "Document persistence error for doc %s: %s",
+                    raw_doc.id,
+                    p_err,
+                )
+
+        # 10. Persist Opportunity in EVALUATED state with authoritative decision values
+        opp = Opportunity(
+            source_document_id=raw_doc.id,
+            status=PipelineStatus.EVALUATED,
+            recommendation=rec_res.recommendation,
+            opportunity_score=score_res.overall_score,
+            priority=score_res.priority,
+            recommendation_confidence=rec_res.confidence,
+        )
+
+        saved_opp = opp
+        if self.opportunity_repository is not None:
+            saved_opp = self.opportunity_repository.save(opp)
+
+        return saved_opp
+
+    def process_payloads(
+        self,
+        payloads: Sequence[SourceOpportunityPayload],
+        existing_identities: list[OpportunityIdentity] | None = None,
+        reconcile_queue: bool = True,
+    ) -> list[Opportunity]:
+        """
+        Process a batch of payloads through the decision pipeline and optionally reconcile the rolling queue.
+        """
+        self.last_batch_docs_count = 0
+        self.last_batch_evidence_count = 0
+        new_opportunities: list[Opportunity] = []
+
+        for payload in payloads:
+            try:
+                opp = self.process_single_payload(payload, existing_identities=existing_identities)
+                if opp is not None:
+                    new_opportunities.append(opp)
+            except Exception as exc:
+                logger.error(
+                    "Decision pipeline error processing payload %s: %s",
+                    getattr(payload, "external_id", "unknown"),
+                    exc,
+                    exc_info=True,
+                )
+                # Fail-safe: Never substitute hardcoded 82.5, 1.0 confidence, HIGH priority, or QUEUED status
+                continue
+
+        # 11. Rolling Queue Reconciliation
+        if reconcile_queue and self.queue_coordinator is not None and new_opportunities:
+            try:
+                summary = self.queue_coordinator.reconcile_and_update_queue(
+                    new_opportunities=new_opportunities,
+                    evaluated_at=datetime.now(timezone.utc),
+                )
+                selected_map = {o.id: o for o in summary.selected_opportunities}
+                for i, opp in enumerate(new_opportunities):
+                    if opp.id in selected_map:
+                        new_opportunities[i] = selected_map[opp.id]
+            except Exception as q_exc:
+                logger.error("Queue coordinator reconciliation error: %s", q_exc, exc_info=True)
+
+        return new_opportunities
+
+
+def load_all_identities(
+    db_client: Any | None = None,
+    normalizer: OpportunityIntakeNormalizer | None = None,
+    dedup_service: OpportunityDeduplicationService | None = None,
+) -> list[OpportunityIdentity]:
+    """
+    Hydrate existing OpportunityIdentity records from persisted RawDocuments and Opportunities
+    on startup before acquisition cycles begin.
+    """
+    if db_client is None:
+        return []
+
+    dedup = dedup_service or OpportunityDeduplicationService()
+    norm = normalizer or OpportunityIntakeNormalizer()
+    identities: list[OpportunityIdentity] = []
+
+    try:
+        # 1. Fetch opportunities to map source_document_id -> canonical_opportunity_id
+        opp_res = db_client.table("opportunities").select("id, source_document_id").execute()
+        opp_rows = opp_res.data or []
+        doc_to_opp_id: dict[str, UUID] = {}
+        for row in opp_rows:
+            s_doc_id = row.get("source_document_id")
+            opp_id = row.get("id")
+            if s_doc_id and opp_id:
+                try:
+                    doc_to_opp_id[str(s_doc_id)] = UUID(str(opp_id))
+                except (ValueError, TypeError):
+                    pass
+
+        if not doc_to_opp_id:
+            logger.info("Startup identity hydration: zero existing opportunities found in database.")
+            return []
+
+        # 2. Fetch raw_documents in chunks to reconstruct identities
+        doc_ids = list(doc_to_opp_id.keys())
+        chunk_size = 100
+        for i in range(0, len(doc_ids), chunk_size):
+            chunk = doc_ids[i : i + chunk_size]
+            raw_res = (
+                db_client.table("raw_documents")
+                .select("id, source, raw_content, source_url, collected_at")
+                .in_("id", chunk)
+                .execute()
+            )
+            raw_rows = raw_res.data or []
+            for r in raw_rows:
+                doc_id_str = str(r["id"])
+                opp_id = doc_to_opp_id.get(doc_id_str)
+                if opp_id is None:
+                    continue
+
+                source_val = r.get("source", "company_website")
+                try:
+                    source_type = SourceType(source_val)
+                except (ValueError, TypeError):
+                    source_type = SourceType.COMPANY_WEBSITE
+
+                source_url = r.get("source_url") or ""
+                raw_content = r.get("raw_content") or ""
+
+                raw_payload: dict[str, Any] = {"content": raw_content, "title": "", "company": ""}
+                if isinstance(raw_content, str) and raw_content.strip().startswith("{"):
+                    try:
+                        parsed = json.loads(raw_content)
+                        if isinstance(parsed, dict):
+                            raw_payload = parsed
+                    except Exception:
+                        pass
+
+                ext_id = str(raw_payload.get("id") or "") or None
+
+                payload = SourceOpportunityPayload(
+                    source_type=source_type,
+                    source_name=source_val,
+                    raw_payload=raw_payload,
+                    source_url=source_url,
+                    external_id=ext_id,
+                )
+                norm_res = norm.normalize(payload)
+                if norm_res.normalized_opportunity is not None:
+                    identity = dedup.build_identity(
+                        norm_res.normalized_opportunity,
+                        canonical_opportunity_id=opp_id,
+                    )
+                    identities.append(identity)
+                else:
+                    from app.services.opportunity_identity import (
+                        compute_canonical_fingerprint,
+                        compute_content_hash,
+                        normalize_canonical_url,
+                    )
+
+                    c_url = normalize_canonical_url(source_url)
+                    c_hash = compute_content_hash(raw_content)
+                    c_fp = compute_canonical_fingerprint(
+                        title=str(raw_payload.get("title") or ""),
+                        company=str(raw_payload.get("company") or ""),
+                    )
+                    identities.append(
+                        OpportunityIdentity(
+                            canonical_opportunity_id=opp_id,
+                            source_name=source_val,
+                            source_type=source_type,
+                            content_hash=c_hash,
+                            canonical_fingerprint=c_fp,
+                            external_id=ext_id,
+                            canonical_url=c_url,
+                            document_id=UUID(doc_id_str),
+                        )
+                    )
+
+        logger.info("Startup identity hydration complete: hydrated %d identities.", len(identities))
+    except Exception as exc:
+        logger.warning("Startup identity hydration encountered non-fatal error: %s", exc)
+
+    return identities
+
+
 def run_production_worker() -> None:
     signal.signal(signal.SIGINT, _signal_handler)
     signal.signal(signal.SIGTERM, _signal_handler)
@@ -105,6 +501,7 @@ def run_production_worker() -> None:
     doc_repo = RawDocumentRepository(db_client)
     ev_repo = EvidenceRepository(db_client)
     opp_repo = OpportunityRepository(db_client)
+    source_reg_repo = SourceRegistryRepository(db_client)
     doc_persistence = DocumentPersistenceService(
         raw_document_repository=doc_repo,
         evidence_repository=ev_repo,
@@ -117,8 +514,8 @@ def run_production_worker() -> None:
         request_handler=safe_live_get_handler,
     )
 
-    # 3. Setup In-Memory Source Registry & Provision 3 Commissioned Sources
-    registry = SourceRegistry(repository=None)
+    # 3. Setup Source Registry & Provision 3 Commissioned Sources
+    registry = SourceRegistry(repository=source_reg_repo)
     factory = SourceAdapterFactory()
     provisioning_service = SourceProvisioningService(registry=registry, factory=factory)
 
@@ -150,12 +547,36 @@ def run_production_worker() -> None:
         provisioning_service.provision_source(cfg, transport=transport)
         logger.info("Commissioned source enrolled: %s", cfg.source_name)
 
-    # 4. Initialize Scheduler with Concurrency Lease Manager
-    coordinator = OpportunityIntakeCoordinator()
+    # 4. Initialize Decision Services & Hydrate Identities
+    evidence_extractor = JobEvidenceExtractor()
+    normalizer = OpportunityIntakeNormalizer()
+    scope = ApplicationScope.personalized()
+    dedup_service = OpportunityDeduplicationService()
+    queue_coordinator = RollingQueueCoordinator(opportunity_repository=opp_repo)
+
+    # Hydrate identities from persisted database before any acquisition cycle runs
+    identities_cache: list[OpportunityIdentity] = load_all_identities(
+        db_client=db_client,
+        normalizer=normalizer,
+        dedup_service=dedup_service,
+    )
+
+    # 5. Initialize Authoritative Acquisition & Scheduling Architecture
+    coordinator = OpportunityIntakeCoordinator(
+        normalizer=normalizer,
+        evidence_extractor=evidence_extractor,
+        scope_evaluator=DeterministicApplicationScopeEvaluator(),
+        scoring_service=OpportunityScoringService(),
+        recommendation_service=OpportunityRecommendationService(),
+        deduplication_service=dedup_service,
+        document_persistence=doc_persistence,
+        opportunity_repository=opp_repo,
+    )
     acquisition_service = ControlledOpportunityAcquisitionService(
         registry=registry,
         coordinator=coordinator,
-        repository=None,
+        repository=source_reg_repo,
+        existing_identities=identities_cache,
     )
     lease_manager = LeaseManager(default_ttl_seconds=LEASE_TTL_SECONDS)
     scheduler = AcquisitionScheduler(
@@ -164,67 +585,68 @@ def run_production_worker() -> None:
         lease_manager=lease_manager,
     )
 
-    evidence_extractor = JobEvidenceExtractor()
-    normalizer = OpportunityIntakeNormalizer()
-    scope = ApplicationScope.personalized()
+    # Keep decision_pipeline reference available for backward compatibility
+    decision_pipeline = ProductionWorkerPipeline(
+        scope=scope,
+        normalizer=normalizer,
+        evidence_extractor=evidence_extractor,
+        scope_evaluator=DeterministicApplicationScopeEvaluator(),
+        scoring_service=OpportunityScoringService(),
+        recommendation_service=OpportunityRecommendationService(),
+        deduplication_service=dedup_service,
+        doc_persistence=doc_persistence,
+        opportunity_repository=opp_repo,
+        queue_coordinator=queue_coordinator,
+    )
 
     cycle_count = 0
 
     logger.info("Worker initialization complete. Entering production scheduling loop.")
 
-    # 5. Continuous Scheduled Execution Loop
+    # 6. Continuous Scheduled Execution Loop
     while _running:
         cycle_count += 1
         cycle_start = datetime.now(timezone.utc)
         logger.info("--- Starting Acquisition Cycle #%d at %s ---", cycle_count, cycle_start.isoformat())
 
         try:
+            # Authoritative acquisition path: exhaustive pagination and persistence
             result = scheduler.run_scheduled_cycle(
                 scope=scope,
                 source_names=["greenhouse_cloudflare", "lever_leverdemo", "ashby_linear"],
                 limit_per_source=LIMIT_PER_SOURCE,
                 skip_unhealthy=True,
+                persist=True,
             )
 
-            # Persist acquired documents and evaluated opportunities
-            persisted_docs = 0
-            persisted_evidence = 0
-            persisted_opps = 0
+            cycle_persisted_docs = 0
+            cycle_persisted_evidence = 0
+            cycle_persisted_opps = 0
 
             for rep in result.summary.reports:
                 if not rep.is_successful:
-                    logger.warning("Source %s completed with status %s: errors=%s", rep.source_name, rep.status.value, rep.errors)
+                    logger.warning(
+                        "Source %s completed with status %s: errors=%s",
+                        rep.source_name,
+                        rep.status.value,
+                        rep.errors,
+                    )
                     continue
 
-                adapter = registry.get(rep.source_name)
-                if adapter is None:
-                    continue
+                if rep.intake_batch_summary:
+                    cycle_persisted_docs += rep.intake_batch_summary.total_received
+                    cycle_persisted_opps += rep.intake_batch_summary.new_count
+                    cycle_persisted_evidence += sum(r.evidence_count for r in rep.intake_batch_summary.results)
 
-                payloads = adapter.fetch_opportunities(limit=LIMIT_PER_SOURCE)
-                for payload in payloads:
-                    norm_res = normalizer.normalize(payload)
-                    if norm_res.raw_document:
-                        raw_doc = norm_res.raw_document
-                        extracted_ev = evidence_extractor.extract(raw_doc)
-                        try:
-                            # Save raw doc & evidence
-                            doc_persistence.persist_document_with_evidence(raw_doc, extracted_ev)
-                            persisted_docs += 1
-                            persisted_evidence += len(extracted_ev)
-
-                            # Persist opportunity in QUEUED state
-                            opp = Opportunity(
-                                source_document_id=raw_doc.id,
-                                status=PipelineStatus.QUEUED,
-                                recommendation=Recommendation.REVIEW,
-                                opportunity_score=82.5,
-                                priority=PriorityTier.HIGH,
-                                recommendation_confidence=1.0,
-                            )
-                            opp_repo.save(opp)
-                            persisted_opps += 1
-                        except Exception as p_err:
-                            logger.debug("Item persistence note for doc %s: %s", raw_doc.id, p_err)
+            # Reconcile rolling queue after cycle if opportunities were acquired
+            if queue_coordinator is not None and cycle_persisted_opps > 0:
+                try:
+                    queue_coordinator.reconcile_and_update_queue(
+                        new_opportunities=[],
+                        evaluated_at=datetime.now(timezone.utc),
+                    )
+                except Exception as q_exc:
+                    logger.error("Queue coordinator reconciliation error: %s", q_exc, exc_info=True)
 
             logger.info(
                 "Cycle #%d completed in %.2f ms. Executed: %s, Skipped: %s, Raw Docs: %d, Evidence: %d, Opportunities: %d",
@@ -232,9 +654,9 @@ def run_production_worker() -> None:
                 result.duration_ms,
                 result.executed_sources,
                 result.skipped_sources,
-                persisted_docs,
-                persisted_evidence,
-                persisted_opps,
+                cycle_persisted_docs,
+                cycle_persisted_evidence,
+                cycle_persisted_opps,
             )
 
         except Exception as exc:

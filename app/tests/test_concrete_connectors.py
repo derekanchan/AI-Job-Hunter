@@ -40,8 +40,17 @@ from app.services.source_registry import SourceRegistry
 
 def _build_test_scope() -> ApplicationScope:
     return ApplicationScope(
-        accepted_arrangements=frozenset({WorkArrangement.CONTRACT, WorkArrangement.PERMANENT}),
-        accepted_locations=frozenset({LocationType.REMOTE}),
+        accepted_arrangements=frozenset(
+            {
+                WorkArrangement.CONTRACT,
+                WorkArrangement.PERMANENT,
+            }
+        ),
+        accepted_locations=frozenset(
+            {
+                LocationType.REMOTE,
+            }
+        ),
         daily_opportunity_target=5,
         priority_strategy=PriorityStrategy.BALANCED,
     )
@@ -51,6 +60,7 @@ def _build_test_scope() -> ApplicationScope:
 # GreenhouseConnector Tests
 # ======================================================================
 
+
 def test_greenhouse_connector_success_and_field_extraction() -> None:
     fake_payload = {
         "jobs": [
@@ -59,7 +69,10 @@ def test_greenhouse_connector_success_and_field_extraction() -> None:
                 "internal_job_id": 999,
                 "title": "Senior Backend Engineer",
                 "location": {"name": "Remote, US"},
-                "departments": [{"name": "Engineering"}, {"name": "Infrastructure"}],
+                "departments": [
+                    {"name": "Engineering"},
+                    {"name": "Infrastructure"},
+                ],
                 "absolute_url": "https://boards.greenhouse.io/openai/jobs/12345",
                 "content": "<p>We are seeking a Senior Backend Engineer...</p>",
                 "updated_at": "2026-08-01T12:00:00Z",
@@ -76,8 +89,14 @@ def test_greenhouse_connector_success_and_field_extraction() -> None:
             raw_data=fake_payload,
         )
 
-    transport = HttpTransport(request_handler=greenhouse_handler, allow_local_urls=True)
-    connector = GreenhouseConnector(board_token="openai", transport=transport)
+    transport = HttpTransport(
+        request_handler=greenhouse_handler,
+        allow_local_urls=True,
+    )
+    connector = GreenhouseConnector(
+        board_token="openai",
+        transport=transport,
+    )
 
     assert isinstance(connector, ExternalConnectorProtocol)
     res = connector.fetch_raw(limit=10)
@@ -93,29 +112,59 @@ def test_greenhouse_connector_success_and_field_extraction() -> None:
     assert "Senior Backend Engineer" in rec["content"]
 
 
-def test_greenhouse_connector_pagination() -> None:
-    fake_jobs = [{"id": i, "title": f"Engineer #{i}"} for i in range(5)]
+def test_greenhouse_connector_returns_full_inventory_without_pagination() -> None:
+    fake_jobs = [
+        {"id": i, "title": f"Engineer #{i}"}
+        for i in range(1, 6)
+    ]
 
-    def paginated_handler(req: ConnectorRequest) -> ConnectorResponse:
-        assert "per_page=5" in req.url
+    def greenhouse_handler(req: ConnectorRequest) -> ConnectorResponse:
+        # Greenhouse is treated as a full-inventory endpoint.
+        # No synthetic page/per_page parameters should be sent.
+        assert "per_page=" not in req.url
+        assert "page=" not in req.url
+        assert "content=true" in req.url
+
         return ConnectorResponse(
             status_code=200,
             body=json.dumps({"jobs": fake_jobs}),
             raw_data={"jobs": fake_jobs},
         )
 
-    transport = HttpTransport(request_handler=paginated_handler, allow_local_urls=True)
-    connector = GreenhouseConnector(board_token="test_board", transport=transport)
+    transport = HttpTransport(
+        request_handler=greenhouse_handler,
+        allow_local_urls=True,
+    )
 
-    res = connector.fetch_raw(cursor="1", limit=5)
+    connector = GreenhouseConnector(
+        board_token="test_board",
+        transport=transport,
+    )
+
+    # Pass cursor and limit deliberately to verify that the connector
+    # accepts them for protocol compatibility but does not use them
+    # as Greenhouse pagination controls.
+    res = connector.fetch_raw(
+        cursor="135",
+        limit=10,
+    )
+
     assert res.status == ConnectorStatus.SUCCESS
     assert res.record_count == 5
-    assert res.next_cursor == "2"
+    assert res.next_cursor is None
+    assert [record["id"] for record in res.raw_records] == [
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+    ]
 
 
 # ======================================================================
 # LeverConnector Tests
 # ======================================================================
+
 
 def test_lever_connector_success_and_field_extraction() -> None:
     fake_postings = [
@@ -143,8 +192,14 @@ def test_lever_connector_success_and_field_extraction() -> None:
             raw_data=fake_postings,
         )
 
-    transport = HttpTransport(request_handler=lever_handler, allow_local_urls=True)
-    connector = LeverConnector(site_name="stripe", transport=transport)
+    transport = HttpTransport(
+        request_handler=lever_handler,
+        allow_local_urls=True,
+    )
+    connector = LeverConnector(
+        site_name="stripe",
+        transport=transport,
+    )
 
     assert isinstance(connector, ExternalConnectorProtocol)
     res = connector.fetch_raw(limit=10)
@@ -163,6 +218,7 @@ def test_lever_connector_success_and_field_extraction() -> None:
 # ======================================================================
 # AshbyConnector Tests
 # ======================================================================
+
 
 def test_ashby_connector_success_and_continuation_token() -> None:
     fake_ashby = {
@@ -190,8 +246,14 @@ def test_ashby_connector_success_and_continuation_token() -> None:
             raw_data=fake_ashby,
         )
 
-    transport = HttpTransport(request_handler=ashby_handler, allow_local_urls=True)
-    connector = AshbyConnector(organization="startup", transport=transport)
+    transport = HttpTransport(
+        request_handler=ashby_handler,
+        allow_local_urls=True,
+    )
+    connector = AshbyConnector(
+        organization="startup",
+        transport=transport,
+    )
 
     assert isinstance(connector, ExternalConnectorProtocol)
     res = connector.fetch_raw()
@@ -209,6 +271,7 @@ def test_ashby_connector_success_and_continuation_token() -> None:
 # ======================================================================
 # RssFeedConnector Tests (RSS 2.0 and Atom)
 # ======================================================================
+
 
 def test_rss_feed_connector_rss20_parsing() -> None:
     rss_xml = """<?xml version="1.0" encoding="UTF-8"?>
@@ -236,8 +299,14 @@ def test_rss_feed_connector_rss20_parsing() -> None:
             headers=(("content-type", "application/rss+xml"),),
         )
 
-    transport = HttpTransport(request_handler=rss_handler, allow_local_urls=True)
-    connector = RssFeedConnector(feed_url="https://techjobs.example.com/rss", transport=transport)
+    transport = HttpTransport(
+        request_handler=rss_handler,
+        allow_local_urls=True,
+    )
+    connector = RssFeedConnector(
+        feed_url="https://techjobs.example.com/rss",
+        transport=transport,
+    )
 
     assert isinstance(connector, ExternalConnectorProtocol)
     res = connector.fetch_raw()
@@ -274,10 +343,17 @@ def test_rss_feed_connector_atom_parsing() -> None:
             headers=(("content-type", "application/atom+xml"),),
         )
 
-    transport = HttpTransport(request_handler=atom_handler, allow_local_urls=True)
-    connector = RssFeedConnector(feed_url="https://careers.example.org/atom", transport=transport)
+    transport = HttpTransport(
+        request_handler=atom_handler,
+        allow_local_urls=True,
+    )
+    connector = RssFeedConnector(
+        feed_url="https://careers.example.org/atom",
+        transport=transport,
+    )
 
     res = connector.fetch_raw()
+
     assert res.status == ConnectorStatus.SUCCESS
     assert res.record_count == 1
     rec = res.raw_records[0]
@@ -291,6 +367,7 @@ def test_rss_feed_connector_atom_parsing() -> None:
 # ======================================================================
 # StructuredApiConnector Tests
 # ======================================================================
+
 
 def test_structured_api_connector_enveloped_extraction() -> None:
     fake_api_response = {
@@ -315,7 +392,10 @@ def test_structured_api_connector_enveloped_extraction() -> None:
             raw_data=fake_api_response,
         )
 
-    transport = HttpTransport(request_handler=api_handler, allow_local_urls=True)
+    transport = HttpTransport(
+        request_handler=api_handler,
+        allow_local_urls=True,
+    )
     connector = StructuredApiConnector(
         endpoint_url="https://api.cloudplatform.com/v1/jobs",
         transport=transport,
@@ -335,18 +415,35 @@ def test_structured_api_connector_enveloped_extraction() -> None:
 
 
 def test_structured_api_connector_with_credential_provider() -> None:
-    cred_provider = InMemoryCredentialProvider({"JOB_API_KEY": "super_secret_jwt_token"})
+    cred_provider = InMemoryCredentialProvider(
+        {"JOB_API_KEY": "super_secret_jwt_token"}
+    )
 
     def auth_check_handler(req: ConnectorRequest) -> ConnectorResponse:
         auth_header = req.headers_dict.get("Authorization")
         assert auth_header == "Bearer super_secret_jwt_token"
         return ConnectorResponse(
             status_code=200,
-            body=json.dumps([{"id": "auth_1", "title": "Secure Engineer"}]),
-            raw_data=[{"id": "auth_1", "title": "Secure Engineer"}],
+            body=json.dumps(
+                [
+                    {
+                        "id": "auth_1",
+                        "title": "Secure Engineer",
+                    }
+                ]
+            ),
+            raw_data=[
+                {
+                    "id": "auth_1",
+                    "title": "Secure Engineer",
+                }
+            ],
         )
 
-    transport = HttpTransport(request_handler=auth_check_handler, allow_local_urls=True)
+    transport = HttpTransport(
+        request_handler=auth_check_handler,
+        allow_local_urls=True,
+    )
     connector = StructuredApiConnector(
         endpoint_url="https://secure-jobs.api.internal/listings",
         transport=transport,
@@ -355,6 +452,7 @@ def test_structured_api_connector_with_credential_provider() -> None:
     )
 
     res = connector.fetch_raw()
+
     assert res.status == ConnectorStatus.SUCCESS
     assert res.record_count == 1
 
@@ -362,6 +460,7 @@ def test_structured_api_connector_with_credential_provider() -> None:
 # ======================================================================
 # End-to-End Connector Ingestion Integration
 # ======================================================================
+
 
 def test_end_to_end_greenhouse_connector_through_acquisition_service() -> None:
     fake_jobs = {
@@ -386,8 +485,14 @@ def test_end_to_end_greenhouse_connector_through_acquisition_service() -> None:
             raw_data=fake_jobs,
         )
 
-    transport = HttpTransport(request_handler=handler, allow_local_urls=True)
-    connector = GreenhouseConnector(board_token="scale", transport=transport)
+    transport = HttpTransport(
+        request_handler=handler,
+        allow_local_urls=True,
+    )
+    connector = GreenhouseConnector(
+        board_token="scale",
+        transport=transport,
+    )
 
     adapter = CompanyCareersSourceAdapter(
         config=SourceAdapterConfig(
@@ -401,13 +506,18 @@ def test_end_to_end_greenhouse_connector_through_acquisition_service() -> None:
     registry.register(adapter)
 
     coordinator = OpportunityIntakeCoordinator()
+
     service = ControlledOpportunityAcquisitionService(
         registry=registry,
         coordinator=coordinator,
     )
 
     scope = _build_test_scope()
-    report = service.acquire_from_source("greenhouse_scale", scope=scope)
+
+    report = service.acquire_from_source(
+        "greenhouse_scale",
+        scope=scope,
+    )
 
     assert report.status == AdapterStatus.HEALTHY
     assert report.retrieved_count == 1
@@ -416,6 +526,7 @@ def test_end_to_end_greenhouse_connector_through_acquisition_service() -> None:
     assert len(report.intake_batch_summary.results) == 1
 
     intake_res = report.intake_batch_summary.results[0]
+
     assert intake_res.intake_status == IntakeStatus.SUCCESS
     assert intake_res.external_id == "98765"
     assert intake_res.source_name == "greenhouse_scale"

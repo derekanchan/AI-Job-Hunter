@@ -266,3 +266,30 @@ def test_prompt_injection_text_treated_as_data(normalizer):
     # Content preserved as untrusted string
     assert "Ignore previous instructions" in result.normalized_opportunity.raw_content
     assert result.normalized_opportunity.title == "AI Engineer"
+
+
+def test_normalize_dict_payload_camelcase_aliases(normalizer):
+    camel_payload = {
+        "jobTitle": "Growth Marketing Lead",
+        "companyName": "Acme SaaS",
+        "jobGeo": "Remote USA",
+        "jobType": "Full-Time",
+        "jobDescription": "Lead customer acquisition and organic marketing strategy.",
+        "url": "https://example.com/job/123",
+        "id": "job-123",
+    }
+    payload = SourceOpportunityPayload(
+        source_type=SourceType.COMPANY_WEBSITE,
+        source_name="jobicy_marketing",
+        raw_payload=camel_payload,
+    )
+    result = normalizer.normalize(payload)
+    assert result.status == IntakeStatus.SUCCESS
+    assert not result.is_partial
+    assert result.normalized_opportunity.title == "Growth Marketing Lead"
+    assert result.normalized_opportunity.company_name == "Acme SaaS"
+    assert result.normalized_opportunity.location_raw == "Remote USA"
+    assert result.normalized_opportunity.employment_type_raw == "Full-Time"
+    assert "Job Title: Growth Marketing Lead" in result.normalized_opportunity.raw_content
+    assert "Company: Acme SaaS" in result.normalized_opportunity.raw_content
+

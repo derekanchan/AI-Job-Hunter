@@ -113,12 +113,12 @@ def test_empty_result() -> None:
 # ----------------------------------------------------------------------
 # 3. test_pagination
 # ----------------------------------------------------------------------
-def test_pagination() -> None:
+def test_cursor_and_limit_are_ignored() -> None:
     fake_jobs = [{"id": i, "title": f"Job {i}"} for i in range(5)]
 
     def paginated_handler(req: ConnectorRequest) -> ConnectorResponse:
-        assert "page=1" in req.url
-        assert "per_page=5" in req.url
+        assert "page=" not in req.url
+        assert "per_page=" not in req.url
         return ConnectorResponse(
             status_code=200,
             body=json.dumps({"jobs": fake_jobs}),
@@ -131,7 +131,7 @@ def test_pagination() -> None:
     res = connector.fetch_raw(cursor="1", limit=5)
     assert res.status == ConnectorStatus.SUCCESS
     assert res.record_count == 5
-    assert res.next_cursor == "2"
+    assert res.next_cursor is None
 
 
 # ----------------------------------------------------------------------

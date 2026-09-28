@@ -111,10 +111,10 @@ def _make_opp(
 
 
 def test_coordinator_selects_top_25_and_displaces_lowest() -> None:
-    # 1. Setup repository with 25 initial queued opportunities (scores 60.0 to 84.0)
+    # 1. Setup repository with 25 initial queued opportunities (scores 65.0 to 89.0)
     initial_opps = [
         _make_opp(
-            score=60.0 + i,
+            score=65.0 + i,
             status=PipelineStatus.QUEUED,
             queue_position=25 - i,
         )
@@ -155,9 +155,9 @@ def test_coordinator_selects_top_25_and_displaces_lowest() -> None:
         assert opp.opportunity_score >= 90.0
         assert opp.status == PipelineStatus.QUEUED
 
-    # 5 lowest initial items (scores 60.0 .. 64.0) are displaced to EVALUATED
+    # 5 lowest initial items (scores 65.0 .. 69.0) are displaced to EVALUATED
     for opp_id, opp in repo.records.items():
-        if opp.opportunity_score < 65.0:
+        if opp.opportunity_score < 70.0:
             assert opp.status == PipelineStatus.EVALUATED
             assert opp.queue_position is None
 

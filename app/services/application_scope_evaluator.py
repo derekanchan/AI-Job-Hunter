@@ -551,20 +551,33 @@ class DeterministicApplicationScopeEvaluator:
                 reason="No explicit exclusions configured in application scope.",
             )
 
+        title_evs = [e for e in evidence if e.category == EvidenceCategory.JOB_TITLE]
+        title_text = " ".join(e.value.lower() for e in title_evs)
         all_text = " ".join(f"{e.value} {e.supporting_text}".lower() for e in evidence)
 
         for exclusion in scope.exclusions:
             norm_excl = exclusion.lower().replace("_", " ")
-            # Check for common exclusion variations (e.g. "commission only", "unpaid", "volunteer")
+            # Build word boundary patterns
             patterns = [
-                norm_excl,
                 rf"\b{re.escape(norm_excl)}\b",
             ]
             if "commission" in norm_excl:
-                patterns.extend([r"100%\s*commission", r"commission[\s-]only", r"commission\s+based\s+only"])
+                patterns.extend([r"\b100%\s*commission\b", r"\bcommission[\s-]only\b", r"\bcommission\s+based\s+only\b"])
             if "unpaid" in norm_excl:
-                patterns.extend([r"\bunpaid\b", r"no\s+compensation", r"volunteer"])
+                patterns.extend([r"\bunpaid\b", r"\bno\s+compensation\b", r"\bvolunteer\b"])
 
+            # 1. Direct Title-Level Check
+            if title_text:
+                for pattern in patterns:
+                    if re.search(pattern, title_text):
+                        return ConstraintEvaluation(
+                            name="exclusions",
+                            status=ConstraintStatus.FAIL,
+                            reason=f"Opportunity title matches explicit exclusion: '{exclusion}'.",
+                            evidence_ids=tuple(e.id for e in title_evs),
+                        )
+
+            # 2. General Evidence / Body Text Check
             for pattern in patterns:
                 if re.search(pattern, all_text):
                     matching_evs = [

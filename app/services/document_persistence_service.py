@@ -7,7 +7,7 @@ from uuid import UUID
 from app.domain.evidence import Evidence
 from app.domain.raw_document import RawDocument
 from app.repositories.evidence_repository import EvidenceRepository
-from app.repositories.exceptions import DuplicateDocumentError
+from app.repositories.exceptions import DuplicateDocumentError, RepositoryError
 from app.repositories.raw_document_repository import RawDocumentRepository
 
 
@@ -57,23 +57,47 @@ class DocumentPersistenceService:
         for item in evidence:
             if item.source_document_id != document.id:
                 raise ValueError(
-                    f"Evidence record (id={item.id}) has source_document_id={item.source_document_id} "
-                    f"which does not match the target RawDocument.id={document.id}."
+                    f"Evidence record (id={item.id}) has "
+                    f"source_document_id={item.source_document_id} "
+                    f"which does not match the target "
+                    f"RawDocument.id={document.id}."
                 )
 
         # 1. Persist the parent RawDocument
         try:
             persisted_document = self._raw_document_repo.save(document)
+
         except DuplicateDocumentError:
-            # Graceful duplicate skip: avoid inserting orphaned Evidence
+            # A document with the same (source, source_url) already exists.
+            # Recover that persisted document so downstream records reference
+            # the real database UUID rather than the new in-memory UUID.
+            if not document.source_url:
+                raise
+
+            existing_document = self._raw_document_repo.get_by_source_and_url(
+                source=document.source,
+                source_url=document.source_url,
+            )
+
+            if existing_document is None:
+                raise RepositoryError(
+                    f"RawDocument duplicate was reported, but the existing "
+                    f"document could not be recovered for "
+                    f"source='{document.source.value}' "
+                    f"and URL='{document.source_url}'."
+                )
+
+            # Do not insert evidence from the new document because those
+            # Evidence records reference the new in-memory document.id.
             return PersistedDocument(
-                document=document,
+                document=existing_document,
                 evidence=[],
                 is_duplicate=True,
             )
 
         # 2. Persist dependent Evidence records
         evidence_list = list(evidence)
+
         if evidence_list:
             persisted_evidence = self._evidence_repo.save_batch(evidence_list)
         else:
@@ -95,10 +119,12 @@ class DocumentPersistenceService:
         Returns None if the document does not exist.
         """
         document = self._raw_document_repo.get_by_id(document_id)
+
         if document is None:
             return None
 
         evidence = self._evidence_repo.get_by_document_id(document_id)
+
         return PersistedDocument(
             document=document,
             evidence=evidence,
