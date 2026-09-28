@@ -34,3 +34,7 @@ venv/
 
 # Local operational database backups and manifests
 artifacts/
+
+# Local troubleshooting workspace
+scratch/
+*-diagnostic.txt
