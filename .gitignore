@@ -1,5 +1,7 @@
 # Environment variables (API keys, passwords)
 .env
+.env.*
+!.env.example
 
 # Node.js dependencies
 node_modules/
@@ -9,6 +11,7 @@ __pycache__/
 
 # Log files
 *.log
+logs/
 
 # Build folders
 dist/
@@ -16,10 +19,13 @@ build/
 
 # Local database files
 *.sqlite
+*.sqlite-journal
+*.sqlite-wal
 
 # OS-generated files
 .DS_Store
-Thumbs.db   
+Thumbs.db
+
 # Virtual environments
 .venv/
 venv/
@@ -38,3 +44,8 @@ artifacts/
 # Local troubleshooting workspace
 scratch/
 *-diagnostic.txt
+
+# n8n data, credentials & certificates
+n8n_data/
+credentials*
+*.pem

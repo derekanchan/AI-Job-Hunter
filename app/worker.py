@@ -19,7 +19,9 @@ from typing import NoReturn
 from uuid import UUID
 from dotenv import load_dotenv
 
-load_dotenv()
+# --- Structured Logging Configuration & Path Anchoring ---
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+load_dotenv(PROJECT_ROOT / ".env")
 
 import httpx
 
@@ -110,10 +112,28 @@ if not any(
 
 logger = logging.getLogger("ai_job_hunter.worker")
 
+
+def _unhandled_exception_handler(exc_type, exc_val, exc_tb):
+    """Log any unhandled exception to worker.log before process exit."""
+    if issubclass(exc_type, KeyboardInterrupt):
+        sys.__excepthook__(exc_type, exc_val, exc_tb)
+        return
+    logger.critical(
+        "Unhandled exception terminated worker process: %s",
+        exc_val,
+        exc_info=(exc_type, exc_val, exc_tb),
+    )
+    sys.__excepthook__(exc_type, exc_val, exc_tb)
+
+
+sys.excepthook = _unhandled_exception_handler
+
 # Authoritative Production Invariants
 POLLING_INTERVAL_SECONDS: float = 3600.0  # Exactly 1 hour
 LEASE_TTL_SECONDS: float = 300.0          # 5 minutes
 LIMIT_PER_SOURCE: int = 10               # Controlled acquisition batch limit
+MAX_INIT_ATTEMPTS: int = 5               # Maximum startup retry attempts
+INIT_RETRY_DELAY_SECONDS: float = 10.0   # Seconds between startup retries
 
 _running: bool = True
 
@@ -494,114 +514,153 @@ def run_production_worker() -> None:
     logger.info("Lease TTL: %s seconds", LEASE_TTL_SECONDS)
     logger.info("=========================================================")
 
-    # 1. Initialize Database
-    settings = DatabaseSettings.from_env()
-    db_client = get_supabase_client(settings)
+    # Bounded startup retry loop for network / database readiness
+    initialized = False
+    init_attempt = 0
 
-    doc_repo = RawDocumentRepository(db_client)
-    ev_repo = EvidenceRepository(db_client)
-    opp_repo = OpportunityRepository(db_client)
-    source_reg_repo = SourceRegistryRepository(db_client)
-    doc_persistence = DocumentPersistenceService(
-        raw_document_repository=doc_repo,
-        evidence_repository=ev_repo,
-    )
+    scope: ApplicationScope | None = None
+    scheduler: AcquisitionScheduler | None = None
+    queue_coordinator: RollingQueueCoordinator | None = None
 
-    # 2. Setup Safe HTTP Transport
-    transport = HttpTransport(
-        rate_limiter=RateLimiter(requests_per_minute=60.0),
-        retry_policy=RetryPolicy(max_attempts=3),
-        request_handler=safe_live_get_handler,
-    )
+    while not initialized:
+        init_attempt += 1
+        try:
+            # 1. Initialize Database
+            settings = DatabaseSettings.from_env()
+            db_client = get_supabase_client(settings)
 
-    # 3. Setup Source Registry & Provision 3 Commissioned Sources
-    registry = SourceRegistry(repository=source_reg_repo)
-    factory = SourceAdapterFactory()
-    provisioning_service = SourceProvisioningService(registry=registry, factory=factory)
+            doc_repo = RawDocumentRepository(db_client)
+            ev_repo = EvidenceRepository(db_client)
+            opp_repo = OpportunityRepository(db_client)
+            source_reg_repo = SourceRegistryRepository(db_client)
+            doc_persistence = DocumentPersistenceService(
+                raw_document_repository=doc_repo,
+                evidence_repository=ev_repo,
+            )
 
-    commissioned_sources = [
-        SourceProvisioningConfig(
-            source_name="greenhouse_cloudflare",
-            source_type=SourceType.COMPANY_WEBSITE,
-            connector_type="greenhouse",
-            endpoint="cloudflare",
-            enabled=True,
-        ),
-        SourceProvisioningConfig(
-            source_name="lever_leverdemo",
-            source_type=SourceType.COMPANY_WEBSITE,
-            connector_type="lever",
-            endpoint="leverdemo",
-            enabled=True,
-        ),
-        SourceProvisioningConfig(
-            source_name="ashby_linear",
-            source_type=SourceType.COMPANY_WEBSITE,
-            connector_type="ashby",
-            endpoint="linear",
-            enabled=True,
-        ),
-    ]
+            # 2. Setup Safe HTTP Transport
+            transport = HttpTransport(
+                rate_limiter=RateLimiter(requests_per_minute=60.0),
+                retry_policy=RetryPolicy(max_attempts=3),
+                request_handler=safe_live_get_handler,
+            )
 
-    for cfg in commissioned_sources:
-        provisioning_service.provision_source(cfg, transport=transport)
-        logger.info("Commissioned source enrolled: %s", cfg.source_name)
+            # 3. Setup Source Registry & Provision 3 Commissioned Sources
+            registry = SourceRegistry(repository=source_reg_repo)
+            factory = SourceAdapterFactory()
+            provisioning_service = SourceProvisioningService(registry=registry, factory=factory)
 
-    # 4. Initialize Decision Services & Hydrate Identities
-    evidence_extractor = JobEvidenceExtractor()
-    normalizer = OpportunityIntakeNormalizer()
-    scope = ApplicationScope.personalized()
-    dedup_service = OpportunityDeduplicationService()
-    queue_coordinator = RollingQueueCoordinator(opportunity_repository=opp_repo)
+            commissioned_sources = [
+                SourceProvisioningConfig(
+                    source_name="greenhouse_cloudflare",
+                    source_type=SourceType.COMPANY_WEBSITE,
+                    connector_type="greenhouse",
+                    endpoint="cloudflare",
+                    enabled=True,
+                ),
+                SourceProvisioningConfig(
+                    source_name="lever_leverdemo",
+                    source_type=SourceType.COMPANY_WEBSITE,
+                    connector_type="lever",
+                    endpoint="leverdemo",
+                    enabled=True,
+                ),
+                SourceProvisioningConfig(
+                    source_name="ashby_linear",
+                    source_type=SourceType.COMPANY_WEBSITE,
+                    connector_type="ashby",
+                    endpoint="linear",
+                    enabled=True,
+                ),
+            ]
 
-    # Hydrate identities from persisted database before any acquisition cycle runs
-    identities_cache: list[OpportunityIdentity] = load_all_identities(
-        db_client=db_client,
-        normalizer=normalizer,
-        dedup_service=dedup_service,
-    )
+            for cfg in commissioned_sources:
+                provisioning_service.provision_source(cfg, transport=transport)
+                logger.info("Commissioned source enrolled: %s", cfg.source_name)
 
-    # 5. Initialize Authoritative Acquisition & Scheduling Architecture
-    coordinator = OpportunityIntakeCoordinator(
-        normalizer=normalizer,
-        evidence_extractor=evidence_extractor,
-        scope_evaluator=DeterministicApplicationScopeEvaluator(),
-        scoring_service=OpportunityScoringService(),
-        recommendation_service=OpportunityRecommendationService(),
-        deduplication_service=dedup_service,
-        document_persistence=doc_persistence,
-        opportunity_repository=opp_repo,
-    )
-    acquisition_service = ControlledOpportunityAcquisitionService(
-        registry=registry,
-        coordinator=coordinator,
-        repository=source_reg_repo,
-        existing_identities=identities_cache,
-    )
-    lease_manager = LeaseManager(default_ttl_seconds=LEASE_TTL_SECONDS)
-    scheduler = AcquisitionScheduler(
-        acquisition_service=acquisition_service,
-        registry=registry,
-        lease_manager=lease_manager,
-    )
+            # 4. Initialize Decision Services & Hydrate Identities
+            evidence_extractor = JobEvidenceExtractor()
+            normalizer = OpportunityIntakeNormalizer()
+            scope = ApplicationScope.personalized()
+            dedup_service = OpportunityDeduplicationService()
+            queue_coordinator = RollingQueueCoordinator(opportunity_repository=opp_repo)
 
-    # Keep decision_pipeline reference available for backward compatibility
-    decision_pipeline = ProductionWorkerPipeline(
-        scope=scope,
-        normalizer=normalizer,
-        evidence_extractor=evidence_extractor,
-        scope_evaluator=DeterministicApplicationScopeEvaluator(),
-        scoring_service=OpportunityScoringService(),
-        recommendation_service=OpportunityRecommendationService(),
-        deduplication_service=dedup_service,
-        doc_persistence=doc_persistence,
-        opportunity_repository=opp_repo,
-        queue_coordinator=queue_coordinator,
-    )
+            # Hydrate identities from persisted database before any acquisition cycle runs
+            identities_cache: list[OpportunityIdentity] = load_all_identities(
+                db_client=db_client,
+                normalizer=normalizer,
+                dedup_service=dedup_service,
+            )
+
+            # 5. Initialize Authoritative Acquisition & Scheduling Architecture
+            coordinator = OpportunityIntakeCoordinator(
+                normalizer=normalizer,
+                evidence_extractor=evidence_extractor,
+                scope_evaluator=DeterministicApplicationScopeEvaluator(),
+                scoring_service=OpportunityScoringService(),
+                recommendation_service=OpportunityRecommendationService(),
+                deduplication_service=dedup_service,
+                document_persistence=doc_persistence,
+                opportunity_repository=opp_repo,
+            )
+            acquisition_service = ControlledOpportunityAcquisitionService(
+                registry=registry,
+                coordinator=coordinator,
+                repository=source_reg_repo,
+                existing_identities=identities_cache,
+            )
+            lease_manager = LeaseManager(default_ttl_seconds=LEASE_TTL_SECONDS)
+            scheduler = AcquisitionScheduler(
+                acquisition_service=acquisition_service,
+                registry=registry,
+                lease_manager=lease_manager,
+            )
+
+            # Keep decision_pipeline reference available for backward compatibility
+            decision_pipeline = ProductionWorkerPipeline(
+                scope=scope,
+                normalizer=normalizer,
+                evidence_extractor=evidence_extractor,
+                scope_evaluator=DeterministicApplicationScopeEvaluator(),
+                scoring_service=OpportunityScoringService(),
+                recommendation_service=OpportunityRecommendationService(),
+                deduplication_service=dedup_service,
+                doc_persistence=doc_persistence,
+                opportunity_repository=opp_repo,
+                queue_coordinator=queue_coordinator,
+            )
+
+            initialized = True
+            logger.info("Worker initialization complete. Entering production scheduling loop.")
+
+        except Exception as exc:
+            if not _running or init_attempt >= MAX_INIT_ATTEMPTS:
+                logger.error(
+                    "Worker initialization failed permanently after %d attempt(s): %s",
+                    init_attempt,
+                    exc,
+                    exc_info=True,
+                )
+                return
+
+            logger.warning(
+                "Worker initialization attempt %d/%d failed: %s. Retrying in %.1f seconds...",
+                init_attempt,
+                MAX_INIT_ATTEMPTS,
+                exc,
+                INIT_RETRY_DELAY_SECONDS,
+            )
+            sleep_elapsed = 0.0
+            while _running and sleep_elapsed < INIT_RETRY_DELAY_SECONDS:
+                sleep_chunk = min(1.0, INIT_RETRY_DELAY_SECONDS - sleep_elapsed)
+                time.sleep(sleep_chunk)
+                sleep_elapsed += sleep_chunk
+
+            if not _running:
+                logger.info("AI Job Hunter production acquisition worker terminated gracefully.")
+                return
 
     cycle_count = 0
-
-    logger.info("Worker initialization complete. Entering production scheduling loop.")
 
     # 6. Continuous Scheduled Execution Loop
     while _running:
