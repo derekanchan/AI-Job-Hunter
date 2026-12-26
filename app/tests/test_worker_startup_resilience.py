@@ -123,3 +123,47 @@ def test_unhandled_exception_hook(monkeypatch):
         assert mock_critical.called
         assert "Unhandled exception terminated worker process" in mock_critical.call_args[0][0]
         assert mock_sys_hook.called
+
+
+def test_startup_transient_dns_retries_past_max_attempts_with_exponential_backoff(monkeypatch):
+    """Transient getaddrinfo/socket failures must retry past MAX_INIT_ATTEMPTS with capped exponential backoff."""
+    monkeypatch.setattr(worker, "INIT_RETRY_DELAY_SECONDS", 0.5)
+    monkeypatch.setattr(worker, "MAX_INIT_RETRY_DELAY_SECONDS", 4.0)
+    monkeypatch.setattr(worker, "MAX_INIT_ATTEMPTS", 2)
+    monkeypatch.setattr(worker, "_running", True)
+
+    attempt_counter = 0
+    sleep_calls: list[float] = []
+
+    def mock_sleep(duration: float) -> None:
+        sleep_calls.append(duration)
+
+    def mock_source_registry_init(self, repository=None):
+        nonlocal attempt_counter
+        attempt_counter += 1
+        if attempt_counter <= 4:
+            raise RepositoryError(
+                "Database error while listing SourceRegistrations: [Errno 11001] getaddrinfo failed"
+            )
+        self._adapters = {}
+        self._registrations = {
+            "greenhouse_cloudflare": MagicMock(spec=SourceRegistration),
+            "lever_leverdemo": MagicMock(spec=SourceRegistration),
+            "ashby_linear": MagicMock(spec=SourceRegistration),
+        }
+        self._repository = MagicMock()
+        worker._running = False
+
+    with patch("app.worker.get_supabase_client", return_value=MagicMock()), \
+         patch("app.worker.SourceRegistry.__init__", mock_source_registry_init), \
+         patch.object(worker.SourceProvisioningService, "provision_source", return_value=MagicMock(spec=SourceRegistration)), \
+         patch("app.worker.load_all_identities", return_value=[]), \
+         patch("time.sleep", side_effect=mock_sleep), \
+         patch.object(worker.logger, "error") as mock_error:
+
+        worker.run_production_worker()
+
+        assert attempt_counter == 5
+        assert mock_error.call_count == 0
+        # 4 backoffs: 0.5s, 1.0s (1 chunk), 2.0s (2x1.0s), 4.0s (4x1.0s capped)
+        assert sleep_calls == [0.5, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]

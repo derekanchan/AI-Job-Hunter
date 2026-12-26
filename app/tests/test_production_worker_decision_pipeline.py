@@ -160,6 +160,49 @@ def test_duplicate_document_uses_existing_persisted_document_id(
     saved_record = next(iter(mock_repo.records.values()))
     assert saved_record.source_document_id == existing_document_id
 
+
+def test_persistence_failure_aborts_before_saving_unsaved_opportunity(
+    personalized_scope: ApplicationScope,
+    mock_repo: InMemoryMockOpportunityRepository,
+    queue_coordinator: RollingQueueCoordinator,
+) -> None:
+    """When RawDocument persistence fails, pipeline must abort and NOT save an Opportunity with an unsaved UUID."""
+    from app.repositories.exceptions import RepositoryError
+
+    payload = _make_payload(
+        title="Senior Marketing Automation Manager",
+        content=(
+            "We are seeking a Senior Marketing Automation Manager to lead "
+            "our lifecycle campaigns. Expertise in HubSpot, Marketo, SQL, "
+            "CRM integration, analytics, and marketing automation. "
+            "Fully remote full-time position."
+        ),
+        external_id="persist-fail-001",
+    )
+
+    mock_doc_persistence = MagicMock()
+    mock_doc_persistence.persist_document_with_evidence.side_effect = RepositoryError(
+        "Simulated Supabase outage"
+    )
+
+    pipeline = ProductionWorkerPipeline(
+        scope=personalized_scope,
+        normalizer=OpportunityIntakeNormalizer(),
+        evidence_extractor=JobEvidenceExtractor(),
+        scope_evaluator=DeterministicApplicationScopeEvaluator(),
+        scoring_service=OpportunityScoringService(),
+        recommendation_service=OpportunityRecommendationService(),
+        deduplication_service=OpportunityDeduplicationService(),
+        doc_persistence=mock_doc_persistence,
+        opportunity_repository=mock_repo,
+        queue_coordinator=queue_coordinator,
+    )
+
+    saved_opp = pipeline.process_single_payload(payload)
+
+    assert saved_opp is None
+    assert len(mock_repo.records) == 0
+
 # ======================================================================
 # TEST 1 — REAL DECISION PIPELINE
 # ======================================================================

@@ -65,6 +65,30 @@ def test_raw_document_repository_save_raises_duplicate_on_23505() -> None:
     assert doc.source_url in str(exc_info.value)
 
 
+def test_raw_document_repository_save_raises_duplicate_on_http_409_without_23505() -> None:
+    doc = _make_test_raw_doc()
+    mock_client = MagicMock()
+    conflict_error = APIError({
+        "message": "Conflict: duplicate row",
+        "code": "409",
+        "details": None,
+        "hint": None,
+    })
+    mock_client.table.return_value.insert.return_value.execute.side_effect = conflict_error
+
+    repo = RawDocumentRepository(client=mock_client)
+    with pytest.raises(DuplicateDocumentError):
+        repo.save(doc)
+
+    # Also handle an HTTP 409 status_code attribute without code=="23505"
+    status_conflict = Exception("409 Conflict")
+    setattr(status_conflict, "status_code", 409)
+    mock_client.table.return_value.insert.return_value.execute.side_effect = status_conflict
+
+    with pytest.raises(DuplicateDocumentError):
+        repo.save(doc)
+
+
 def test_raw_document_repository_save_raises_generic_repository_error_on_unrelated_failure() -> None:
     doc = _make_test_raw_doc()
     mock_client = MagicMock()

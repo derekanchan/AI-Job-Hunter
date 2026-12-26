@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import logging
 import time
 from typing import Any, Sequence
+
+logger = logging.getLogger(__name__)
 
 from app.domain.application_scope import ApplicationScope, WorkArrangement
 from app.domain.evidence import Evidence, EvidenceCategory
@@ -266,11 +269,16 @@ class OpportunityIntakeCoordinator:
                 # Always use the authoritative persisted document.
                 raw_doc = persisted_document.document
 
-            except Exception:
+            except Exception as exc:
+                logger.warning(
+                    "Document persistence with evidence failed for %s; retrying document-only persistence: %s",
+                    raw_doc.id,
+                    exc,
+                )
                 try:
                     persisted_document = (
                         self._doc_persistence
-                        .persist_document(
+                        .persist_document_with_evidence(
                             raw_doc,
                             [],
                         )
@@ -278,10 +286,15 @@ class OpportunityIntakeCoordinator:
 
                     raw_doc = persisted_document.document
 
-                except Exception:
+                except Exception as fallback_exc:
                     # Persistence error does not halt deterministic
-                    # in-memory evaluation.
-                    pass
+                    # in-memory evaluation, but must be logged.
+                    logger.error(
+                        "Fallback document persistence failed for %s: %s",
+                        raw_doc.id,
+                        fallback_exc,
+                        exc_info=True,
+                    )
 
         # -------------------------------------------------------------
         # STEP 5: ApplicationScope Hard-Constraint Evaluation

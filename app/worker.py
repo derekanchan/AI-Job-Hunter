@@ -12,6 +12,7 @@ from logging.handlers import RotatingFileHandler
 import os
 from pathlib import Path
 import signal
+import socket
 import sys
 import time
 from datetime import datetime, timezone
@@ -132,10 +133,36 @@ sys.excepthook = _unhandled_exception_handler
 POLLING_INTERVAL_SECONDS: float = 3600.0  # Exactly 1 hour
 LEASE_TTL_SECONDS: float = 300.0          # 5 minutes
 LIMIT_PER_SOURCE: int = 10               # Controlled acquisition batch limit
-MAX_INIT_ATTEMPTS: int = 5               # Maximum startup retry attempts
-INIT_RETRY_DELAY_SECONDS: float = 10.0   # Seconds between startup retries
+MAX_INIT_ATTEMPTS: int = 5               # Maximum startup retry attempts for non-transient errors
+INIT_RETRY_DELAY_SECONDS: float = 10.0   # Base seconds between startup retries
+MAX_INIT_RETRY_DELAY_SECONDS: float = 300.0  # Cap for exponential backoff on transient DNS/network errors
 
 _running: bool = True
+
+
+def _is_transient_network_error(exc: BaseException) -> bool:
+    """Return True if exc or its cause chain indicates a transient boot-time DNS/socket/network error."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    transient_markers = (
+        "getaddrinfo failed",
+        "errno 11001",
+        "temporary failure in name resolution",
+        "name or service not known",
+        "network is unreachable",
+        "connection refused",
+        "winerror 10060",
+        "winerror 10061",
+    )
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, (socket.gaierror, httpx.ConnectError, httpx.TimeoutException)):
+            return True
+        msg = str(current).lower()
+        if any(marker in msg for marker in transient_markers):
+            return True
+        current = current.__cause__ or current.__context__
+    return False
 
 
 def _signal_handler(signum: int, frame: object) -> None:
@@ -318,11 +345,13 @@ class ProductionWorkerPipeline:
                     self.last_batch_evidence_count += len(extracted_ev)
 
             except Exception as p_err:
-                logger.debug(
-                    "Document persistence error for doc %s: %s",
+                logger.error(
+                    "Document persistence error for doc %s; skipping Opportunity save to avoid orphan/FK failure: %s",
                     raw_doc.id,
                     p_err,
+                    exc_info=True,
                 )
+                return None
 
         # 10. Persist Opportunity in EVALUATED state with authoritative decision values
         opp = Opportunity(
@@ -514,16 +543,17 @@ def run_production_worker() -> None:
     logger.info("Lease TTL: %s seconds", LEASE_TTL_SECONDS)
     logger.info("=========================================================")
 
-    # Bounded startup retry loop for network / database readiness
+    # Bounded startup retry loop for non-transient errors; infinite capped exponential
+    # backoff for transient boot-time DNS/socket readiness errors.
     initialized = False
     init_attempt = 0
+    transient_attempt = 0
 
     scope: ApplicationScope | None = None
     scheduler: AcquisitionScheduler | None = None
     queue_coordinator: RollingQueueCoordinator | None = None
 
     while not initialized:
-        init_attempt += 1
         try:
             # 1. Initialize Database
             settings = DatabaseSettings.from_env()
@@ -634,25 +664,45 @@ def run_production_worker() -> None:
             logger.info("Worker initialization complete. Entering production scheduling loop.")
 
         except Exception as exc:
-            if not _running or init_attempt >= MAX_INIT_ATTEMPTS:
-                logger.error(
-                    "Worker initialization failed permanently after %d attempt(s): %s",
-                    init_attempt,
-                    exc,
-                    exc_info=True,
-                )
+            if not _running:
+                logger.info("AI Job Hunter production acquisition worker terminated gracefully.")
                 return
 
-            logger.warning(
-                "Worker initialization attempt %d/%d failed: %s. Retrying in %.1f seconds...",
-                init_attempt,
-                MAX_INIT_ATTEMPTS,
-                exc,
-                INIT_RETRY_DELAY_SECONDS,
-            )
+            if _is_transient_network_error(exc):
+                transient_attempt += 1
+                retry_delay = min(
+                    INIT_RETRY_DELAY_SECONDS * (2 ** min(transient_attempt - 1, 5)),
+                    MAX_INIT_RETRY_DELAY_SECONDS,
+                )
+                logger.warning(
+                    "Worker startup transient DNS/network failure (attempt %d): %s. Retrying in %.1f seconds...",
+                    transient_attempt,
+                    exc,
+                    retry_delay,
+                )
+            else:
+                init_attempt += 1
+                if init_attempt >= MAX_INIT_ATTEMPTS:
+                    logger.error(
+                        "Worker initialization failed permanently after %d attempt(s): %s",
+                        init_attempt,
+                        exc,
+                        exc_info=True,
+                    )
+                    return
+
+                retry_delay = INIT_RETRY_DELAY_SECONDS
+                logger.warning(
+                    "Worker initialization attempt %d/%d failed: %s. Retrying in %.1f seconds...",
+                    init_attempt,
+                    MAX_INIT_ATTEMPTS,
+                    exc,
+                    retry_delay,
+                )
+
             sleep_elapsed = 0.0
-            while _running and sleep_elapsed < INIT_RETRY_DELAY_SECONDS:
-                sleep_chunk = min(1.0, INIT_RETRY_DELAY_SECONDS - sleep_elapsed)
+            while _running and sleep_elapsed < retry_delay:
+                sleep_chunk = min(1.0, retry_delay - sleep_elapsed)
                 time.sleep(sleep_chunk)
                 sleep_elapsed += sleep_chunk
 

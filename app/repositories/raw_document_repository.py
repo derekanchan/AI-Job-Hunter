@@ -11,6 +11,53 @@ from app.domain.raw_document import DocumentType, RawDocument, SourceType
 from app.repositories.exceptions import DuplicateDocumentError, RepositoryError
 
 
+def _is_duplicate_conflict_error(exc: Exception) -> bool:
+    """Return True if an exception represents a unique constraint (23505) or HTTP 409 conflict."""
+    raw_dict: dict[str, Any] = {}
+    if isinstance(exc, dict):
+        raw_dict = exc
+    elif callable(getattr(exc, "json", None)):
+        try:
+            parsed = exc.json()
+            if isinstance(parsed, dict):
+                raw_dict = parsed
+        except Exception:
+            pass
+
+    code = getattr(exc, "code", None) or raw_dict.get("code")
+    if code is not None and str(code) in ("23505", "409"):
+        return True
+
+    status = (
+        getattr(exc, "status_code", None)
+        or getattr(exc, "status", None)
+        or raw_dict.get("status_code")
+        or raw_dict.get("status")
+        or getattr(getattr(exc, "response", None), "status_code", None)
+    )
+    if status is not None and str(status) == "409":
+        return True
+
+    msg = " ".join(
+        str(part)
+        for part in (
+            getattr(exc, "message", None),
+            getattr(exc, "details", None),
+            raw_dict.get("message"),
+            raw_dict.get("details"),
+            exc,
+        )
+        if part is not None
+    ).lower()
+    if "23505" in msg or "duplicate key value violates unique constraint" in msg:
+        return True
+    if "409" in msg and any(
+        token in msg for token in ("conflict", "duplicate", "already exists", "unique")
+    ):
+        return True
+    return False
+
+
 class RawDocumentRepository:
     """Repository for persisting and retrieving RawDocument domain objects."""
 
@@ -45,11 +92,7 @@ class RawDocumentRepository:
             raise
 
         except Exception as exc:
-            code = getattr(exc, "code", None)
-
-            if code == "23505" or (
-                isinstance(exc, dict) and exc.get("code") == "23505"
-            ):
+            if _is_duplicate_conflict_error(exc):
                 raise DuplicateDocumentError(
                     f"RawDocument duplicate detected for "
                     f"source='{document.source.value}' "

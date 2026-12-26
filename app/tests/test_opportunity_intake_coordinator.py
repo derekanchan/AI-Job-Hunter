@@ -401,3 +401,58 @@ def test_adaptive_intelligence_enriched_in_coordinator_result(coordinator, defau
     assert result.adaptive_score is not None
     assert result.opportunity_score is not None
     assert result.adaptive_score >= result.opportunity_score
+
+
+def test_coordinator_persistence_fallback_uses_persist_document_with_evidence_and_logs_failures(
+    default_scope,
+    caplog,
+):
+    from datetime import datetime, timezone
+    import logging
+    from unittest.mock import MagicMock
+    from app.domain.raw_document import DocumentType, RawDocument
+    from app.services.document_persistence_service import DocumentPersistenceService, PersistedDocument
+
+    payload = SourceOpportunityPayload(
+        source_type=SourceType.COMPANY_WEBSITE,
+        source_name="greenhouse_cloudflare",
+        raw_payload="Job Title: Python Engineer\nCompany: Acme\nLocation: Remote\nEmployment Type: Permanent\nPython",
+        source_url="https://acme.com/jobs/fallback-1",
+        external_id="fallback-1",
+    )
+
+    persisted_doc = RawDocument(
+        id=uuid4(),
+        source=SourceType.COMPANY_WEBSITE,
+        document_type=DocumentType.JOB_POSTING,
+        raw_content="Job Title: Python Engineer",
+        source_url=payload.source_url,
+        collected_at=datetime.now(timezone.utc),
+    )
+
+    mock_doc_persistence = MagicMock(spec=DocumentPersistenceService)
+    mock_doc_persistence.persist_document_with_evidence.side_effect = [
+        RuntimeError("Simulated evidence batch failure"),
+        PersistedDocument(document=persisted_doc, evidence=[], is_duplicate=False),
+    ]
+
+    coord = OpportunityIntakeCoordinator(document_persistence=mock_doc_persistence)
+
+    with caplog.at_level(logging.WARNING):
+        result, _ = coord.process_payload(payload=payload, scope=default_scope, persist=True)
+
+    assert result.document_id == persisted_doc.id
+    assert mock_doc_persistence.persist_document_with_evidence.call_count == 2
+    second_call = mock_doc_persistence.persist_document_with_evidence.call_args_list[1]
+    assert second_call.args[1] == []
+    assert any("retrying document-only persistence" in rec.message for rec in caplog.records)
+
+    caplog.clear()
+    mock_doc_persistence.persist_document_with_evidence.side_effect = [
+        RuntimeError("Primary failure"),
+        RuntimeError("Fallback failure"),
+    ]
+    with caplog.at_level(logging.ERROR):
+        coord.process_payload(payload=payload, scope=default_scope, persist=True)
+
+    assert any("Fallback document persistence failed" in rec.message for rec in caplog.records)
