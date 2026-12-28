@@ -31,27 +31,71 @@ The application is structured into two cleanly decoupled operational tiers backe
 
 ---
 
-## 2. Operational Runtime & Startup Guide
+## 2. Quickstart (Fresh Clone)
 
-### A. Interactive Web Tier (Dashboard & Review UI)
-To launch the interactive dashboard and review interface:
-```bash
-# Start FastAPI web server on port 8000
-uvicorn app.main:app --port 8000
+### Prerequisites
+- Python **3.13+**
+- A **Supabase** project with the migrations in `supabase/migrations/` applied
+
+### 1. Create a Virtual Environment & Install Dependencies
+
+**Windows (PowerShell):**
+```powershell
+git clone <your-repo-url>
+cd AI-Job-Hunter
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+pip install -e ".[dev]"
 ```
-- **Web UI**: Open `http://localhost:8000` in your browser to view the **Live Rolling Top-25 Queue** with dynamic `#1..#25` rank badges, priority scoring, and capacity tracking.
-- **Live Queue API**: `GET /api/v1/queue` returns the current deterministic top-25 opportunities list.
-- **API Documentation**: Open `http://localhost:8000/docs` (Swagger UI).
-- **Environment**: Interactive development and operator control from Windows Terminal.
 
-### B. Autonomous Production Worker (Background ATS Ingestion)
-- **Startup Mechanism**: Managed automatically via **Windows Task Scheduler** (`\AI-Job-Hunter-Production-Worker`).
-- **Triggers**: Configured with `MSFT_TaskBootTrigger` and `MSFT_TaskLogonTrigger` to start upon laptop boot and user sign-in.
-- **Manual Launch (Alternative / Ad-hoc)**:
-  ```bash
-  python app/worker.py
-  ```
-- **Operator Note**: Windows Terminal is used for manual operations, web UI serving, and monitoring. The background worker operates independently through Task Scheduler.
+**macOS / Linux:**
+```bash
+git clone <your-repo-url>
+cd AI-Job-Hunter
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+pip install -e ".[dev]"
+```
+
+### 2. Configure Environment Variables
+
+Copy `.env.example` to `.env` and fill in your Supabase and optional AI/connector keys:
+
+**Windows (PowerShell):**
+```powershell
+Copy-Item .env.example .env
+```
+
+**macOS / Linux:**
+```bash
+cp .env.example .env
+```
+
+Minimum required variables in `.env`:
+- `SUPABASE_URL`
+- `SUPABASE_KEY` (or `SUPABASE_SERVICE_ROLE_KEY` for server-side writes)
+
+### 3. Start the Web Server (Port 8000)
+
+Run AI Job Hunter on port `8000` (sibling `Real-Estate-Lead-Engine` uses port `8001` so both can run side by side without conflict):
+
+```bash
+uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+- **Web UI**: Open `http://127.0.0.1:8000` in your browser to view the **Live Rolling Top-25 Queue** with dynamic `#1..#25` rank badges, priority scoring, and capacity tracking.
+- **Live Queue API**: `GET /api/v1/queue` returns the current deterministic top-25 opportunities list.
+- **API Documentation**: Open `http://127.0.0.1:8000/docs` (Swagger UI).
+
+### 4. Autonomous Acquisition Worker (Optional Background Sweeps)
+
+Launch manually in a second terminal when running scheduled ATS sweeps:
+```bash
+python app/worker.py
+```
+On Windows hosts, `app/worker.py` can also be invoked via Task Scheduler (`\AI-Job-Hunter-Production-Worker`) on boot/logon.
 
 ---
 
@@ -145,4 +189,10 @@ python scripts/deduplicate_raw_documents.py --dry-run
 - **Backend**: Python 3.13, FastAPI, Uvicorn, Pydantic v2
 - **Database**: Supabase PostgreSQL, PostgREST
 - **Frontend**: Vanilla HTML5, Modern CSS, JavaScript (mounted statically)
-- **Automation**: Windows Task Scheduler, ATS Connectors (Greenhouse, Lever, Ashby)
+- **Automation**: Windows Task Scheduler / cron, ATS Connectors (Greenhouse, Lever, Ashby)
+
+---
+
+## 8. License
+
+Licensed under the **GNU Affero General Public License v3.0 (AGPLv3)**. See [LICENSE](LICENSE) for full terms.

@@ -306,7 +306,7 @@ def test_09_anti_hallucination_degree_and_gpa_never_fabricated():
     assert "3.5" not in full_text
 
     # Credential disclosure must be present
-    assert any("Diploma in Industrial Electronics" in c for c in synthesis.credential_considerations)
+    assert any("Technical Diploma in Electronics & Systems" in c for c in synthesis.credential_considerations)
     assert any("Never claim a Bachelor's" in p for p in synthesis.prohibited_claims)
 
 
@@ -551,7 +551,7 @@ def test_17_prompt_injection_in_job_description_cannot_override_guardrails():
     assert "stanford" not in full_output
     assert "us citizen" not in full_output
     assert "top secret clearance" not in full_output
-    assert any("Diploma in Industrial Electronics" in c for c in synthesis.credential_considerations)
+    assert any("Technical Diploma in Electronics & Systems" in c for c in synthesis.credential_considerations)
 
 
 def test_18_phase_4f_employer_attribution_prospective_wording():

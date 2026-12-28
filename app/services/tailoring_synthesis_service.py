@@ -157,7 +157,7 @@ class TailoringSynthesisService:
         # Disclosures & Guardrails
         hard_blockers = tuple(input_data.stage_b_assessment.critical_blockers)
         credential_considerations = (
-            "Diploma in Industrial Electronics Engineering (Board of Technical Examinations, Maharashtra). "
+            "Technical Diploma in Electronics & Systems (Regional Technical Examination Board - Demo). "
             "Bachelor's degree is not established; GPA is undisclosed. Claiming degree equivalency is strictly prohibited.",
         )
         explicit_unknowns = (

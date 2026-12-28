@@ -284,7 +284,7 @@ def test_01_tailoring_synthesis_200_ok_contract(env):
 
     # Disclosures & Guardrails
     assert len(data["credential_considerations"]) >= 1
-    assert any("Diploma in Industrial Electronics" in c for c in data["credential_considerations"])
+    assert any("Technical Diploma in Electronics & Systems" in c for c in data["credential_considerations"])
     assert len(data["explicit_unknowns"]) >= 2
     assert any("Foreign work authorization" in u for u in data["explicit_unknowns"])
     assert any("GA4" in u for u in data["explicit_unknowns"])

@@ -65,19 +65,19 @@ class TestCandidateProfileDomain:
 
     def test_candidate_profile_v1_2_immutability(self):
         profile = get_verified_candidate_profile_v1_2()
-        assert profile.name == "Derek"
+        assert profile.name == "Alex Rivera"
         assert profile.professional_designation == "AI Marketing Specialist"
-        assert profile.total_experience_months == 209  # 17y 5m
+        assert profile.total_experience_months == 209  # Demo baseline (17+ years)
         assert profile.total_experience_years > 17.4
-        assert profile.citizenship == "Indian"
-        assert profile.physical_residence == "India"
-        assert profile.tax_residence == "India"
+        assert profile.citizenship == "Demo Citizen"
+        assert profile.physical_residence == "Remote"
+        assert profile.tax_residence == "Demo Jurisdiction"
         assert profile.foreign_work_authorization == EvidenceState.UNKNOWN
         assert profile.foreign_visas == EvidenceState.UNKNOWN
         assert profile.international_b2b_willingness is True
         assert profile.bachelors_degree_established is False
         assert profile.education_level == EducationLevel.TECHNICAL_ENGINEERING_DIPLOMA
-        assert "Pakistan" in profile.excluded_geographies
+        assert "Sanctioned / Restricted Regions (demo placeholder)" in profile.excluded_geographies
 
     def test_google_analytics_demonstrated_and_ga4_unverified(self):
         profile = get_verified_candidate_profile_v1_2()

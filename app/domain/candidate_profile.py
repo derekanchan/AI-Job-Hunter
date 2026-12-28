@@ -50,50 +50,50 @@ class EducationLevel(Enum):
 @dataclass(frozen=True, slots=True)
 class CandidateProfile:
     """
-    Immutable representation of Verified Candidate Profile v1.2 for Derek.
-    Acts as the authoritative, factual baseline for Stage B Candidate Suitability evaluation.
+    Immutable representation of a generic demo Candidate Profile for Stage B
+    Candidate Suitability evaluation. Replace with your own profile details locally.
     """
 
-    name: str = "Derek"
+    name: str = "Alex Rivera"
     professional_designation: str = "AI Marketing Specialist"
-    total_experience_months: int = 209  # 17 years 5 months
+    total_experience_months: int = 209  # Demo baseline (17+ years)
     total_experience_years: float = 17.4167
     calculation_basis: str = (
-        "First paid professional employment in SEO writing, editing, and WordPress (March 2009)"
+        "Generic demo baseline representing experience in SEO, editorial work, and web implementation"
     )
 
-    # Identity & Location Facts
-    citizenship: str = "Indian"
-    physical_residence: str = "India"
-    tax_residence: str = "India"
+    # Identity & Location Facts (Generic Demo Placeholders)
+    citizenship: str = "Demo Citizen"
+    physical_residence: str = "Remote"
+    tax_residence: str = "Demo Jurisdiction"
     foreign_work_authorization: EvidenceState = EvidenceState.UNKNOWN
     foreign_visas: EvidenceState = EvidenceState.UNKNOWN
     international_b2b_willingness: bool = True
     international_remote_employment_willingness: bool = True
     verified_payment_methods: tuple[str, ...] = (
-        "PayPal (verified with Indian bank account for overseas remuneration)",
+        "Standard international B2B invoice / wire transfer (demo placeholder)",
     )
     international_client_countries: tuple[str, ...] = (
         "USA",
         "UK",
-        "Poland",
         "Canada",
-        "China",
-        "Türkiye",
+        "EU",
     )
     preferred_geographies: tuple[str, ...] = (
         "USA",
         "UK",
         "EU",
-        "India",
         "Canada",
         "Australia",
+        "Remote Global",
     )
-    excluded_geographies: tuple[str, ...] = ("Pakistan",)
+    excluded_geographies: tuple[str, ...] = (
+        "Sanctioned / Restricted Regions (demo placeholder)",
+    )
 
-    # Education Facts
-    education_qualification: str = "Diploma in Industrial Electronics Engineering"
-    education_awarding_body: str = "Board of Technical Examinations, Maharashtra"
+    # Education Facts (Generic Demo Placeholders)
+    education_qualification: str = "Technical Diploma in Electronics & Systems (Demo)"
+    education_awarding_body: str = "Regional Technical Examination Board (Demo)"
     education_level: EducationLevel = EducationLevel.TECHNICAL_ENGINEERING_DIPLOMA
     bachelors_degree_established: bool = False
     education_gpa: str = "UNKNOWN / prefer not to disclose"
@@ -169,16 +169,14 @@ class CandidateProfile:
         "DevOps / infrastructure engineering",
         "Data engineering",
         "People-management-heavy bureaucracy",
-        "Pakistan geographic requirement",
+        "Restricted geographic requirement",
     )
 
-    # Positioning Statement
+    # Positioning Statement (Generic Demo Placeholder)
     positioning_statement: str = (
-        "A hands-on SEO/GEO/AEO + AI-assisted marketing/automation role where the candidate can "
-        "function as a solo marketing specialist or manager responsible for building visibility, "
-        "generating paid and organic leads, optimizing the website/funnel, implementing AI-powered "
-        "marketing workflows, and providing AI, technical, and operational assistance to create "
-        "new-generation apps with AI agents, n8n and Python-assisted workflows."
+        "Demo candidate profile: a hands-on SEO/GEO/AEO and AI-assisted marketing/automation "
+        "specialist responsible for organic visibility, paid and organic lead generation, funnel "
+        "optimization, and implementing AI-powered marketing workflows with n8n and Python."
     )
 
 

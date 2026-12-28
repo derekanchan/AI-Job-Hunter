@@ -17,10 +17,22 @@ logs/
 dist/
 build/
 
-# Local database files
+# Local database files & dumps
 *.sqlite
 *.sqlite-journal
 *.sqlite-wal
+*.db
+*.dump
+*.sql.gz
+dumps/
+
+# Exported datasets & personal resumes / application notes
+*.csv
+*.pdf
+*.docx
+resumes/
+application_notes/
+personal_*
 
 # OS-generated files
 .DS_Store
